@@ -15,7 +15,47 @@
 
 ## 📸 Screenshots
 
-![MoodleDocks Screenshot](image.jpg)
+Click a title to show or hide its screenshot.
+
+<details open>
+<summary><b>Home screen</b></summary>
+<br>
+
+![MoodleDocks home screen with no projects](images/main.png)
+
+</details>
+
+<details>
+<summary><b>Create a new project</b></summary>
+<br>
+
+![Create New Project dialog with Moodle version and ports](images/new-project.png)
+
+</details>
+
+<details>
+<summary><b>First start: downloading Moodle</b></summary>
+<br>
+
+![Project row showing the Downloading Moodle step](images/project-init.png)
+
+</details>
+
+<details>
+<summary><b>Project running</b></summary>
+<br>
+
+![Project row with Running status and Open Moodle button](images/moodle-running.png)
+
+</details>
+
+<details>
+<summary><b>Settings: theme and workspace folder</b></summary>
+<br>
+
+![Settings dialog with theme and workspace folder](images/theme-and-workspace.png)
+
+</details>
 
 ---
 
