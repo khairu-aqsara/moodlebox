@@ -14,17 +14,6 @@ export const DOCKER = {
 // The cron container waits for it, so cron.php does not run during the installation.
 export const CRON_READY_MARKER = '.moodledocks-ready'
 
-// Download-related constants
-export const DOWNLOAD = {
-  BUFFER_SIZE: 1024 * 1024, // 1MB buffer for Windows optimization
-  STATE_SAVE_INTERVAL: 5 * 1024 * 1024, // Save state every 5MB
-  MAX_RETRIES: 3, // Maximum retry attempts for transient errors
-  INITIAL_RETRY_DELAY_MS: 1000, // Initial delay in ms (1 second)
-  PROGRESS_THROTTLE_MS: 100, // Throttle progress updates to max 10 per second
-  INACTIVITY_TIMEOUT_MS: 5 * 60 * 1000, // 5 minutes of no data = timeout
-  MAX_DOWNLOAD_TIME_MS: 60 * 60 * 1000 // Absolute maximum: 60 minutes (safety net)
-}
-
 // Project state sync constants
 export const PROJECT_SYNC = {
   DEBOUNCE_MS: 1000, // Debounce sync by 1 second
@@ -56,14 +45,6 @@ export const PORTS = {
 export const HTTP_WAIT = {
   TIMEOUT_MS: 60000, // 60 seconds timeout for HTTP checks
   RETRY_INTERVAL_MS: 2000 // Wait 2 seconds between retries
-}
-
-// File operation constants
-export const FILE_OPS = {
-  MOVE_RETRIES: 5, // Number of retries for file moves (increased for Windows antivirus delays)
-  REMOVE_RETRIES: 7, // Number of retries for directory removal (increased for Windows)
-  WINDOWS_BACKOFF_BASE_MS: 500, // Base delay for Windows retries (increased from 200ms)
-  NON_WINDOWS_BACKOFF_BASE_MS: 100 // Base delay for non-Windows retries
 }
 
 // Window constants

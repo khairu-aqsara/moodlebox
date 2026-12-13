@@ -324,30 +324,15 @@ export class ProjectService {
         // We use a try-catch with minimal file operations to detect active downloads/extractions
         let skipSync = false
         try {
-          // Check 1: Look for download state files (indicates active download/extraction)
-          // Use minimal file operations - only check if files exist, don't read them
-          const tempDir = join(project.path, '.tmp')
-          const downloadStatePath = join(tempDir, 'download-state.json')
-          const partialDownloadPath = join(tempDir, 'moodle.zip.partial')
+          // Check 1: a clone in progress writes to moodlecode.partial/ (see git-service.ts)
+          const partialClone = await fs
+            .access(join(project.path, 'moodlecode.partial'))
+            .then(() => true)
+            .catch(() => false)
 
-          // Use Promise.allSettled to avoid one failure blocking the other check
-          const [stateCheck, partialCheck] = await Promise.allSettled([
-            fs
-              .access(downloadStatePath)
-              .then(() => true)
-              .catch(() => false),
-            fs
-              .access(partialDownloadPath)
-              .then(() => true)
-              .catch(() => false)
-          ])
-
-          const stateExists = stateCheck.status === 'fulfilled' && stateCheck.value === true
-          const partialExists = partialCheck.status === 'fulfilled' && partialCheck.value === true
-
-          if (stateExists || partialExists) {
+          if (partialClone) {
             log.debug(
-              `Skipping sync for project ${project.name} - download state files detected (download/extraction in progress)`
+              `Skipping sync for project ${project.name} - clone in progress (moodlecode.partial exists)`
             )
             skipSync = true
           }
