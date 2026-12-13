@@ -4,6 +4,7 @@ import { renameSync, existsSync, mkdirSync } from 'fs'
 import icon from '../../build/icon.png?asset'
 import { ProjectService } from './services/project-service'
 import { SettingsService } from './services/settings-service'
+import { readInstalledRelease } from './services/installed-release'
 import log from 'electron-log'
 import { verifyAssets } from './utils/asset-path'
 import {
@@ -211,6 +212,12 @@ function setupIPCHandlers(): void {
   // Sync project states (can be called manually from renderer)
   ipcMain.handle('projects:syncStates', async () => {
     await projectService.syncProjectStates()
+  })
+
+  // Moodle release installed in the project's code (undefined until the code is downloaded)
+  ipcMain.handle('projects:getInstalledRelease', async (_, id: unknown) => {
+    const project = projectService.getProject(validateProjectId(id))
+    return project ? await readInstalledRelease(project.path) : undefined
   })
 
   // Get project logs

@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useMemo } from 'react'
+import { memo, useState, useCallback, useMemo, useEffect } from 'react'
 import { Project } from '../types'
 import {
   AlertTriangle,
@@ -64,6 +64,14 @@ const CHIP_TONE: Record<StatusTone, string> = {
   fault: 'bg-danger-soft text-danger'
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// "2026-11-12" to "12 Nov 2026", the same whatever the system locale.
+function formatBuildDate(buildDate: string): string {
+  const [year, month, day] = buildDate.split('-').map(Number)
+  return `${day} ${MONTHS[month - 1]} ${year}`
+}
+
 const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
@@ -76,6 +84,26 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   const openBrowser = useProjectStore((state) => state.openBrowser)
 
   const statusConfig = STATUS_CONFIG[project.status]
+
+  const [installedRelease, setInstalledRelease] = useState<{
+    release: string
+    buildDate: string
+  }>()
+
+  // Re-read on every status change: the code appears on disk during the first start.
+  useEffect(() => {
+    let cancelled = false
+    window.api.projects.getInstalledRelease(project.id).then((release) => {
+      if (!cancelled) setInstalledRelease(release)
+    })
+    return (): void => {
+      cancelled = true
+    }
+  }, [project.id, project.status])
+
+  const versionText = installedRelease
+    ? `${installedRelease.release} · ${formatBuildDate(installedRelease.buildDate)}`
+    : project.moodleVersion
 
   const lastUsedDate = useMemo(() => {
     return project.lastUsed ? new Date(project.lastUsed).toLocaleDateString() : null
@@ -133,7 +161,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
         <div
           className="relative border-b border-rule py-6"
           role="article"
-          aria-label={`Project ${project.name}, Moodle version ${project.moodleVersion}, status ${statusConfig.text}`}
+          aria-label={`Project ${project.name}, Moodle version ${versionText}, status ${statusConfig.text}`}
         >
           <span aria-live="polite" aria-atomic="true" className="sr-only">
             Project {project.name} is {statusConfig.text}
@@ -146,7 +174,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                   {project.name}
                 </h3>
                 <span className="text-sm text-muted-foreground">
-                  Moodle <span className="font-mono">{project.moodleVersion}</span>
+                  Moodle <span className="font-mono">{versionText}</span>
                 </span>
               </div>
 
