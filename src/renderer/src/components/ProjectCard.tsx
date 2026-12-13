@@ -66,10 +66,14 @@ const CHIP_TONE: Record<StatusTone, string> = {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-// "2026-11-12" to "12 Nov 2026", the same whatever the system locale.
+// Dates read "12 Nov 2026" whatever the system locale, so day and month can't be swapped.
+function formatDate(year: number, monthIndex: number, day: number): string {
+  return `${day} ${MONTHS[monthIndex]} ${year}`
+}
+
 function formatBuildDate(buildDate: string): string {
   const [year, month, day] = buildDate.split('-').map(Number)
-  return `${day} ${MONTHS[month - 1]} ${year}`
+  return formatDate(year, month - 1, day)
 }
 
 const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element => {
@@ -102,11 +106,13 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   }, [project.id, project.status])
 
   const versionText = installedRelease
-    ? `${installedRelease.release} · ${formatBuildDate(installedRelease.buildDate)}`
+    ? `${installedRelease.release} · built ${formatBuildDate(installedRelease.buildDate)}`
     : project.moodleVersion
 
   const lastUsedDate = useMemo(() => {
-    return project.lastUsed ? new Date(project.lastUsed).toLocaleDateString() : null
+    if (!project.lastUsed) return null
+    const used = new Date(project.lastUsed)
+    return formatDate(used.getFullYear(), used.getMonth(), used.getDate())
   }, [project.lastUsed])
 
   const handleStart = useCallback((): void => {
