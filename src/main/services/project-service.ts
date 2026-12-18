@@ -674,11 +674,16 @@ export class ProjectService {
 
     // Check for existing project with same name/path
     const existingProjects = this.getAllProjects()
-    const duplicatePath = existingProjects.find((p) => {
-      // Normalize both paths for comparison (cross-platform)
-      const normalizedExistingPath = p.path.split(/[/\\]/).filter(Boolean).join(sep)
-      return normalizedExistingPath === normalizedProjectPath
-    })
+    const duplicateName = existingProjects.find((p) => p.name === project.name)
+    if (duplicateName) {
+      throw new Error(`A project with name "${project.name}" already exists.`)
+    }
+
+    // Windows paths are case-insensitive, so compare them lowercased there
+    const pathKey = (p: string): string =>
+      process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p)
+    const projectPathKey = pathKey(normalizedProjectPath)
+    const duplicatePath = existingProjects.find((p) => pathKey(p.path) === projectPathKey)
     if (duplicatePath) {
       throw new Error(
         `A project already exists at "${normalizedProjectPath}".\n\n` +
