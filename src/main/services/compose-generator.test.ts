@@ -59,7 +59,7 @@ describe('ComposeGenerator', () => {
       expect(output).toContain('services:')
       expect(output).toContain('image: moodlehq/moodle-php-apache:8.1')
       expect(output).toContain('image: mysql:8.0')
-      expect(output).toContain('image: phpmyadmin:latest')
+      expect(output).toContain('image: phpmyadmin:5')
       expect(output).toContain('"8080:80"')
     })
 
