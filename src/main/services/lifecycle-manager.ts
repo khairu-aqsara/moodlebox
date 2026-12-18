@@ -1,5 +1,5 @@
 import { Project, ProgressInfo, MoodleVersion } from '../types'
-import { MoodleDownloader } from './moodle-downloader'
+import { cloneMoodle, isCodePresent, overallClonePercent } from './git-service'
 import { MoodleInstaller } from './moodle-installer'
 import { DockerService } from './docker-service'
 import fetch from 'node-fetch'
@@ -92,12 +92,10 @@ function reportStep(
 }
 
 export class LifecycleManager {
-  private downloader: MoodleDownloader
   private installer: MoodleInstaller
   private dockerService: DockerService
 
   constructor() {
-    this.downloader = new MoodleDownloader()
     this.installer = new MoodleInstaller()
     this.dockerService = new DockerService()
   }
@@ -116,7 +114,7 @@ export class LifecycleManager {
     ) => void,
     onLog?: (log: string) => void
   ): Promise<void> {
-    const isFirstRun = !(await this.downloader.isDownloaded(project.path))
+    const isFirstRun = !(await isCodePresent(project.path))
     try {
       if (isFirstRun) {
         await this.firstRunFlow(project, version, onStatusUpdate, onLog)
@@ -146,10 +144,9 @@ export class LifecycleManager {
     onLog?: (log: string) => void
   ): Promise<void> {
     // 1. Provisioning - Download Moodle (skip if already exists)
-    const alreadyDownloaded = await this.downloader.isDownloaded(project.path)
+    const alreadyDownloaded = await isCodePresent(project.path)
 
     if (!alreadyDownloaded) {
-      // Resolve latest stable tag from GitHub before downloading
       reportStep(
         onStatusUpdate,
         'provisioning',
@@ -158,67 +155,36 @@ export class LifecycleManager {
       )
       onLog?.(`🔍 Resolving latest Moodle ${version.version} release from GitHub...`)
       const tag = await resolveLatestTag(version.version)
-      const moodleDownloadUrl = `https://github.com/moodle/moodle/archive/refs/tags/${tag}.zip`
       onLog?.(`✓ Resolved: ${tag}`)
 
+      // Git runs in the site's Moodle container, so this also pulls that image if it's missing.
       reportStep(onStatusUpdate, 'provisioning', 'download', 'Downloading Moodle source code...')
-      onLog?.('📥 Downloading Moodle source code...')
-      onLog?.(
-        '💡 Tip: Large downloads may take 20-30+ minutes on slow connections. Progress will be shown below.'
-      )
+      onLog?.(`📥 Cloning Moodle ${tag} with git (inside the Moodle container)...`)
 
-      await this.downloader.download(
-        moodleDownloadUrl,
-        project.path,
-        (percentage, downloaded, total, speed) => {
-          const downloadedMB = (downloaded / 1024 / 1024).toFixed(1)
-          const totalMB = total > 0 ? (total / 1024 / 1024).toFixed(1) : '?'
-          const percentageText = total > 0 ? `${percentage.toFixed(0)}%` : ''
-
-          // Format: "Downloading: {speed} {downloaded}MB / {total}MB {percentage}%"
-          // Or if total unknown: "Downloading: {speed} {downloaded}MB"
-          let message = 'Downloading:'
-          if (speed) {
-            message += ` ${speed}`
-          }
-          message += ` ${downloadedMB}MB`
-          if (total > 0) {
-            message += ` / ${totalMB}MB`
-          }
-          if (percentageText) {
-            message += ` ${percentageText}`
-          }
-
-          const progressInfo: ProgressInfo = {
+      let lastLogged = -10
+      await cloneMoodle(project.path, tag, {
+        onLog,
+        onProgress: (progress) => {
+          const percentage = overallClonePercent(progress)
+          const message = `${progress.step}: ${progress.percentage}%${progress.detail ? ` (${progress.detail})` : ''}`
+          onStatusUpdate('provisioning', undefined, message, {
             phase: 'download',
-            percentage: total > 0 ? percentage : undefined, // undefined indicates indeterminate
-            current: downloaded,
-            total: total > 0 ? total : undefined,
+            percentage,
             message
-          }
-          onStatusUpdate('provisioning', undefined, progressInfo.message, progressInfo)
-          // Only log every 10% to avoid spam, but always update UI
-          if (total > 0 && (percentage % 10 < 1 || percentage >= 100)) {
-            onLog?.(`📥 ${progressInfo.message}`)
-          } else if (total === 0) {
-            // Log periodically when total is unknown (every 5MB)
-            const downloadedMBNum = downloaded / 1024 / 1024
-            if (downloadedMBNum % 5 < 0.1) {
-              onLog?.(`📥 ${progressInfo.message}`)
-            }
+          })
+          if (percentage !== undefined && percentage >= lastLogged + 10) {
+            lastLogged = percentage
+            onLog?.(`📥 ${message}`)
           }
         }
-      )
+      })
 
-      // Clear progress after download completes (or set to 100% if we had a known total)
-      // This ensures the progress bar doesn't stay stuck at 50%
       onStatusUpdate('provisioning', undefined, 'Download complete', {
         phase: 'download',
         percentage: 100,
         message: 'Download complete'
       })
-
-      onLog?.('✓ Moodle source downloaded successfully')
+      onLog?.(`✓ Moodle ${tag} cloned`)
     } else {
       onLog?.('✓ Moodle source already exists, skipping download')
     }
