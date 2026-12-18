@@ -11,6 +11,9 @@ import {
   gitErrorMessage,
   isCodePresent,
   cloneMoodle,
+  lsRemoteTagsArgs,
+  latestStableTag,
+  resolveLatestTag,
   type GitRunner
 } from './git-service'
 
@@ -189,5 +192,79 @@ describe('isCodePresent and cloneMoodle', () => {
     await fs.writeFile(join(projectPath, 'moodlecode.partial', 'leftover'), '')
     await cloneMoodle(projectPath, 'v5.3.2', { run: fakeClone() })
     await expect(fs.access(join(projectPath, 'moodlecode', 'leftover'))).rejects.toThrow()
+  })
+})
+
+// Sample output of `git ls-remote --tags --refs https://github.com/moodle/moodle.git 'v5.2.*'`.
+const LS_REMOTE = [
+  '1111111111111111111111111111111111111111\trefs/tags/v5.2.0',
+  '2222222222222222222222222222222222222222\trefs/tags/v5.2.0-beta',
+  '3333333333333333333333333333333333333333\trefs/tags/v5.2.0-rc1',
+  '4444444444444444444444444444444444444444\trefs/tags/v5.2.1',
+  '5555555555555555555555555555555555555555\trefs/tags/v5.2.10',
+  '6666666666666666666666666666666666666666\trefs/tags/v5.2.6',
+  '7777777777777777777777777777777777777777\trefs/tags/v5.2.11-rc1',
+  '8888888888888888888888888888888888888888\trefs/tags/v5.20.1',
+  ''
+].join('\n')
+
+describe('lsRemoteTagsArgs', () => {
+  it('lists only the tags of one major.minor version from the Moodle repository', () => {
+    expect(lsRemoteTagsArgs('5.2')).toEqual([
+      'ls-remote',
+      '--tags',
+      '--refs',
+      MOODLE_REPO,
+      'v5.2.*'
+    ])
+  })
+})
+
+describe('latestStableTag', () => {
+  it('picks the highest patch by number, not by text order', () => {
+    expect(latestStableTag(LS_REMOTE, '5.2')).toBe('v5.2.10')
+  })
+
+  it('skips rc and beta tags even when their patch is higher', () => {
+    expect(latestStableTag(LS_REMOTE, '5.2')).not.toBe('v5.2.11-rc1')
+  })
+
+  it('does not take tags of another minor version that shares the prefix', () => {
+    expect(latestStableTag(LS_REMOTE, '5.20')).toBe('v5.20.1')
+  })
+
+  it('reads Windows line endings', () => {
+    expect(latestStableTag(LS_REMOTE.replace(/\n/g, '\r\n'), '5.2')).toBe('v5.2.10')
+  })
+
+  it('gives undefined when no stable tag exists', () => {
+    expect(latestStableTag('abc\trefs/tags/v5.3.0-rc1\n', '5.3')).toBeUndefined()
+    expect(latestStableTag('', '5.3')).toBeUndefined()
+  })
+})
+
+describe('resolveLatestTag', () => {
+  it('runs git ls-remote in the container and returns the latest stable tag', async () => {
+    const run = vi.fn<GitRunner>(async (_cwd, _args, onOutput) => {
+      // Output can arrive split across chunks.
+      onOutput?.(LS_REMOTE.slice(0, 100))
+      onOutput?.(LS_REMOTE.slice(100))
+    })
+    expect(await resolveLatestTag('/sites/demo', '5.2', run)).toBe('v5.2.10')
+    expect(run).toHaveBeenCalledWith('/sites/demo', lsRemoteTagsArgs('5.2'), expect.any(Function))
+  })
+
+  it('fails with a clear message when no stable release exists', async () => {
+    const run: GitRunner = async () => {}
+    await expect(resolveLatestTag('/sites/demo', '9.9', run)).rejects.toThrow(
+      'No stable release found for Moodle 9.9'
+    )
+  })
+
+  it('passes on the git error', async () => {
+    const run: GitRunner = async () => {
+      throw new Error('git ls-remote failed: fatal: unable to access.')
+    }
+    await expect(resolveLatestTag('/sites/demo', '5.2', run)).rejects.toThrow('unable to access')
   })
 })
