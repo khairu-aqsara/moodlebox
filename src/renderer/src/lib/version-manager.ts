@@ -34,10 +34,6 @@ class VersionManager {
     return this.data.releases[0]
   }
 
-  getLTSVersions(): VersionsData['releases'] {
-    return this.data.releases.filter((r) => r.type === 'lts')
-  }
-
   getLastUpdate(): string {
     return this.data.latest_update
   }
