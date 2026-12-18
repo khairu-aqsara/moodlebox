@@ -2,7 +2,7 @@ import { Project, VersionsData, ProgressInfo, MoodleVersion } from '../types'
 import { promises as fs } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 import { DockerService, ContainerStatusSummary } from './docker-service'
-import { ComposeGenerator } from './compose-generator'
+import { ComposeGenerator, HOST_BIND_ADDRESS, bindPortsToLocalhost } from './compose-generator'
 import { BrowserWindow } from 'electron'
 import Store from 'electron-store'
 import log from 'electron-log'
@@ -96,6 +96,40 @@ export class ProjectService {
 
     // Migrate existing projects to add phpMyAdminPort if missing
     this.migrateExistingProjects()
+
+    // Bind the published ports of existing projects to localhost
+    void this.migrateComposePortBindings()
+  }
+
+  /**
+   * Bind the published ports in existing docker-compose.yml files to localhost.
+   *
+   * Earlier versions published the Moodle, MySQL and phpMyAdmin ports on all
+   * network interfaces. phpMyAdmin logs in as root automatically, so other machines
+   * on the network got full database access. Files that are already migrated have
+   * no port without a host address, so later runs change nothing.
+   * Running containers keep the old binding until the next start.
+   */
+  private async migrateComposePortBindings(): Promise<void> {
+    for (const project of this.store.get('projects')) {
+      const composePath = join(project.path, 'docker-compose.yml')
+      try {
+        const original = await fs.readFile(composePath, 'utf-8')
+        const { content, changed } = bindPortsToLocalhost(original)
+        if (changed.length === 0) continue
+
+        await fs.writeFile(composePath, content)
+        log.info(
+          `Bound ports of project "${project.name}" to ${HOST_BIND_ADDRESS} in ${composePath}: ${changed.join(', ')}`
+        )
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        log.warn(
+          `Could not bind ports of project "${project.name}" to ${HOST_BIND_ADDRESS}:`,
+          error
+        )
+      }
+    }
   }
 
   /**
@@ -932,8 +966,14 @@ export class ProjectService {
 
       // Replace port numbers in docker-compose.yml
       const updatedCompose = composeContent
-        .replace(new RegExp(`"${sourceProject.port}:80"`, 'g'), `"${newPort}:80"`)
-        .replace(new RegExp(`"${sourceProject.phpMyAdminPort}:80"`, 'g'), `"${phpMyAdminPort}:80"`)
+        .replace(
+          new RegExp(`"(?:127\\.0\\.0\\.1:)?${sourceProject.port}:80"`, 'g'),
+          `"${HOST_BIND_ADDRESS}:${newPort}:80"`
+        )
+        .replace(
+          new RegExp(`"(?:127\\.0\\.0\\.1:)?${sourceProject.phpMyAdminPort}:80"`, 'g'),
+          `"${HOST_BIND_ADDRESS}:${phpMyAdminPort}:80"`
+        )
 
       await fs.writeFile(join(newPath, 'docker-compose.yml'), updatedCompose)
     } catch (error) {

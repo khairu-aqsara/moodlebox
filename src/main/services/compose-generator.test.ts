@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ComposeGenerator } from './compose-generator'
+import { ComposeGenerator, bindPortsToLocalhost } from './compose-generator'
 import { Project } from '../types'
 
 describe('ComposeGenerator', () => {
@@ -60,7 +60,7 @@ describe('ComposeGenerator', () => {
       expect(output).toContain('image: moodlehq/moodle-php-apache:8.1')
       expect(output).toContain('image: mysql:8.0')
       expect(output).toContain('image: phpmyadmin:5')
-      expect(output).toContain('"8080:80"')
+      expect(output).toContain('"127.0.0.1:8080:80"')
     })
 
     it('should generate valid docker-compose.yml for Moodle 5.1 with webroot', () => {
@@ -158,19 +158,19 @@ describe('ComposeGenerator', () => {
       const projectWithCustomDbPort = { ...mockProject, dbPort: 3307 }
       const output = generator.generate(projectWithCustomDbPort, mockVersion44)
 
-      expect(output).toContain('"3307:3306"')
+      expect(output).toContain('"127.0.0.1:3307:3306"')
     })
 
     it('should use default db port when not specified', () => {
       const output = generator.generate(mockProject, mockVersion44)
 
-      expect(output).toContain('"3306:3306"')
+      expect(output).toContain('"127.0.0.1:3306:3306"')
     })
 
     it('should use phpMyAdminPort for phpMyAdmin', () => {
       const output = generator.generate(mockProject, mockVersion44)
 
-      expect(output).toContain('"8081:80"') // phpMyAdminPort
+      expect(output).toContain('"127.0.0.1:8081:80"') // phpMyAdminPort
     })
 
     it('should include correct Moodle environment variables', () => {
@@ -301,14 +301,14 @@ describe('ComposeGenerator', () => {
       const project = { ...mockProject, port: 1024, phpMyAdminPort: 1025 }
       const output = generator.generate(project, mockVersion44)
 
-      expect(output).toContain('"1025:80"') // phpMyAdmin port
+      expect(output).toContain('"127.0.0.1:1025:80"') // phpMyAdmin port
     })
 
     it('should handle maximum port (65534)', () => {
       const project = { ...mockProject, port: 65534, phpMyAdminPort: 65535 }
       const output = generator.generate(project, mockVersion44)
 
-      expect(output).toContain('"65535:80"') // phpMyAdmin port
+      expect(output).toContain('"127.0.0.1:65535:80"') // phpMyAdmin port
     })
 
     it('should handle long project names in compose file', () => {
@@ -329,6 +329,53 @@ describe('ComposeGenerator', () => {
       const output = generator.generate(mockProject, versionWithPatch)
 
       expect(output).toContain('moodlehq/moodle-php-apache')
+    })
+  })
+
+  describe('bindPortsToLocalhost', () => {
+    const legacyCompose = `services:
+  moodle:
+    ports:
+      - "8080:80"
+    volumes:
+      - ./moodlecode:/var/www/html
+  db:
+    ports:
+      - "3307:3306"
+    environment:
+      - MYSQL_DATABASE=moodle
+  phpmyadmin:
+    ports:
+      - "8081:80"
+`
+
+    it('binds every published port without a host address to 127.0.0.1', () => {
+      const { content, changed } = bindPortsToLocalhost(legacyCompose)
+
+      expect(changed).toEqual(['8080:80', '3307:3306', '8081:80'])
+      expect(content).toContain('      - "127.0.0.1:8080:80"')
+      expect(content).toContain('      - "127.0.0.1:3307:3306"')
+      expect(content).toContain('      - "127.0.0.1:8081:80"')
+      expect(content).toContain('      - ./moodlecode:/var/www/html')
+      expect(content).toContain('      - MYSQL_DATABASE=moodle')
+    })
+
+    it('changes nothing in a file that is already migrated', () => {
+      const migrated = bindPortsToLocalhost(legacyCompose).content
+
+      expect(bindPortsToLocalhost(migrated)).toEqual({ content: migrated, changed: [] })
+    })
+
+    it('keeps a port that names a host address', () => {
+      const compose = '    ports:\n      - "0.0.0.0:8080:80"\n'
+
+      expect(bindPortsToLocalhost(compose)).toEqual({ content: compose, changed: [] })
+    })
+
+    it('changes nothing in a newly generated file', () => {
+      const output = generator.generate(mockProject, mockVersion44)
+
+      expect(bindPortsToLocalhost(output).changed).toEqual([])
     })
   })
 })
