@@ -56,31 +56,17 @@ export class ProjectService {
 
   /**
    * Projects with a start/stop/delete call currently running in this process.
-   * Sync never touches these. A project left in "starting" or "waiting" with no
-   * operation in flight (set by a previous sync, or left over from a crash) is
-   * re-checked against Docker instead of being skipped forever.
+   * Sync never touches these. The saved status alone does not protect a project:
+   * a busy status with no operation in flight is left over from a previous sync,
+   * a failed operation or an app quit, so sync re-checks it against Docker.
+   * A new process has no operations in flight, so startup checks every project.
    */
   private readonly operationsInFlight = new Set<string>()
   private readonly SYNC_DEBOUNCE_MS = PROJECT_SYNC.DEBOUNCE_MS
   private readonly SYNC_COOLDOWN_MS = PROJECT_SYNC.COOLDOWN_MS
 
-  /**
-   * Statuses that represent active operations that should never be interrupted by sync.
-   * Sync will skip projects in these states to avoid interfering with running processes.
-   */
-  private readonly ACTIVE_OPERATION_STATUSES: Project['status'][] = [
-    'provisioning', // Downloading Moodle source
-    'installing', // Installing Moodle
-    'starting', // Starting containers
-    'waiting', // Waiting for health checks
-    'stopping', // Stopping containers
-    'deleting' // Deleting project
-  ]
-
   private isSyncProtected(project: Project): boolean {
-    if (this.operationsInFlight.has(project.id)) return true
-    if (project.status === 'starting' || project.status === 'waiting') return false
-    return this.ACTIVE_OPERATION_STATUSES.includes(project.status)
+    return this.operationsInFlight.has(project.id)
   }
 
   constructor() {
@@ -284,7 +270,7 @@ export class ProjectService {
       // If Docker is not running, mark all projects as stopped
       // But skip projects in active operations to avoid interrupting running processes
       for (const project of projects) {
-        if (this.ACTIVE_OPERATION_STATUSES.includes(project.status)) {
+        if (this.isSyncProtected(project)) {
           log.debug(
             `Skipping sync for project ${project.name} - status is ${project.status} (active operation, Docker check skipped)`
           )
@@ -316,59 +302,6 @@ export class ProjectService {
           log.debug(
             `Skipping sync for project ${project.name} - status is ${project.status} (active operation)`
           )
-          return
-        }
-
-        // CRITICAL: Check for download/extraction indicators BEFORE any file system operations
-        // This prevents sync from interfering even if status hasn't been updated yet
-        // We use a try-catch with minimal file operations to detect active downloads/extractions
-        let skipSync = false
-        try {
-          // Check 1: a clone in progress writes to moodlecode.partial/ (see git-service.ts)
-          const partialClone = await fs
-            .access(join(project.path, 'moodlecode.partial'))
-            .then(() => true)
-            .catch(() => false)
-
-          if (partialClone) {
-            log.debug(
-              `Skipping sync for project ${project.name} - clone in progress (moodlecode.partial exists)`
-            )
-            skipSync = true
-          }
-        } catch {
-          // Error checking - continue with other checks
-        }
-
-        // Check 2: Check if Moodle extraction is incomplete (only if first check didn't skip)
-        if (!skipSync) {
-          try {
-            const moodleCodePath = join(project.path, 'moodlecode')
-            const configDistPath = join(moodleCodePath, 'config-dist.php')
-
-            // Check if moodlecode directory exists
-            const moodleCodeStats = await fs.stat(moodleCodePath).catch(() => null)
-            if (moodleCodeStats?.isDirectory()) {
-              // Directory exists - check if extraction is complete
-              const configExists = await fs
-                .access(configDistPath)
-                .then(() => true)
-                .catch(() => false)
-              if (!configExists) {
-                // config-dist.php doesn't exist - extraction is likely in progress or incomplete
-                log.debug(
-                  `Skipping sync for project ${project.name} - moodlecode directory exists but config-dist.php not found (extraction may be in progress)`
-                )
-                skipSync = true
-              }
-            }
-          } catch {
-            // Error checking - continue with other checks
-          }
-        }
-
-        // If we detected active download/extraction, skip all further operations
-        if (skipSync) {
           return
         }
 
@@ -410,10 +343,9 @@ export class ProjectService {
 
         // Check actual container status
         // At this point, we've confirmed:
-        // 1. Project is not in active operation status
-        // 2. No download/extraction files detected
-        // 3. Extraction appears complete (if moodlecode exists)
-        // 4. docker-compose.yml exists
+        // 1. No start/stop/delete is in flight for this project, so no download,
+        //    extraction or install is writing to its folder
+        // 2. docker-compose.yml exists
         // It should be safe to run Docker commands
         log.debug(`Checking container status for project ${project.name} at path: ${project.path}`)
         const containerStatus = await this.dockerService.getProjectContainerStatus(project.path)
@@ -466,10 +398,10 @@ export class ProjectService {
         if (
           project.status !== 'stopped' &&
           project.status !== 'error' &&
-          !this.ACTIVE_OPERATION_STATUSES.includes(project.status)
+          !this.isSyncProtected(project)
         ) {
           this.updateProject(project.id, { status: 'stopped' })
-        } else if (this.ACTIVE_OPERATION_STATUSES.includes(project.status)) {
+        } else if (this.isSyncProtected(project)) {
           log.debug(
             `Skipping error sync for project ${project.name} - status is ${project.status} (active operation)`
           )
@@ -951,40 +883,44 @@ export class ProjectService {
     const project = this.getProject(id)
     if (!project) return
 
-    // Set status to deleting
-    this.updateProject(id, { status: 'deleting' })
-
-    // Stop and remove containers, volumes, and networks.
-    // Without the folder there is no docker-compose.yml, so compose down cannot run.
-    const folderStats = await fs.stat(project.path).catch(() => null)
-    if (!folderStats) {
-      log.warn(`Project folder not found, skipping Docker cleanup: ${project.path}`)
-    } else {
-      try {
-        await this.dockerService.composeDown({
-          cwd: project.path,
-          removeVolumes: true
-        })
-      } catch (error) {
-        log.error('Error cleaning up Docker resources:', error)
-        // Continue with deletion even if Docker cleanup fails
-      }
-    }
-
-    // Delete project directory
+    this.operationsInFlight.add(id)
     try {
-      await fs.rm(project.path, { recursive: true, force: true })
-    } catch (error) {
-      log.error('Error deleting project directory:', error)
-      // Continue with database deletion even if directory deletion fails
-    }
+      this.updateProject(id, { status: 'deleting' })
 
-    // Remove from database
-    const projects = this.getAllProjects()
-    this.store.set(
-      'projects',
-      projects.filter((p) => p.id !== id)
-    )
+      // Stop and remove containers, volumes, and networks.
+      // Without the folder there is no docker-compose.yml, so compose down cannot run.
+      const folderStats = await fs.stat(project.path).catch(() => null)
+      if (!folderStats) {
+        log.warn(`Project folder not found, skipping Docker cleanup: ${project.path}`)
+      } else {
+        try {
+          await this.dockerService.composeDown({
+            cwd: project.path,
+            removeVolumes: true
+          })
+        } catch (error) {
+          log.error('Error cleaning up Docker resources:', error)
+          // Continue with deletion even if Docker cleanup fails
+        }
+      }
+
+      // Delete project directory
+      try {
+        await fs.rm(project.path, { recursive: true, force: true })
+      } catch (error) {
+        log.error('Error deleting project directory:', error)
+        // Continue with database deletion even if directory deletion fails
+      }
+
+      // Remove from database
+      const projects = this.getAllProjects()
+      this.store.set(
+        'projects',
+        projects.filter((p) => p.id !== id)
+      )
+    } finally {
+      this.operationsInFlight.delete(id)
+    }
   }
 
   /**
@@ -1096,6 +1032,15 @@ export class ProjectService {
 
       await lifecycleManager.stopProject(project)
       this.updateProject(id, { status: 'stopped' })
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : String(err)
+      log.error(`Failed to stop project ${project.name}:`, err)
+      this.updateProject(id, {
+        status: 'error',
+        errorMessage: `Failed to stop project: ${errorMessage}`,
+        statusDetail: undefined,
+        progress: undefined
+      })
     } finally {
       this.operationsInFlight.delete(id)
     }
