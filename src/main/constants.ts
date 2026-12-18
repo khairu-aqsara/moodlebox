@@ -8,7 +8,7 @@ export const DOCKER = {
   STATUS_CACHE_TTL_MS: 5000, // Cache Docker status for 5 seconds
   HEALTH_CHECK_TIMEOUT_MS: 120000, // 2 minutes timeout for health checks
   INFO_TIMEOUT_MS: 10000, // 10 seconds timeout for `docker info`
-  COMPOSE_COMMAND_TIMEOUT_MS: 300000 // 5 minutes timeout for compose commands
+  COMPOSE_COMMAND_TIMEOUT_MS: 300000 // Stop a compose command after 5 minutes with no output
 }
 
 // File in moodledata that the app writes once Moodle is installed and set up.

@@ -467,21 +467,29 @@ export class DockerService {
       let stderr = ''
       let timedOut = false
 
-      // `logs --follow` runs until it is stopped, so only finite commands get a time limit.
-      const timer = args.includes('--follow')
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true
-            proc.kill()
-          }, DOCKER.COMPOSE_COMMAND_TIMEOUT_MS)
+      // Stop the command when it writes no output for COMPOSE_COMMAND_TIMEOUT_MS. A slow
+      // image pull on the first `up` keeps printing progress, so it is not stopped.
+      // `logs --follow` runs until it is stopped, so it gets no time limit.
+      let timer: NodeJS.Timeout | undefined
+      const restartTimer = (): void => {
+        if (args.includes('--follow')) return
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          timedOut = true
+          proc.kill()
+        }, DOCKER.COMPOSE_COMMAND_TIMEOUT_MS)
+      }
+      restartTimer()
 
       proc.stdout?.on('data', (data) => {
+        restartTimer()
         if (options.onStdout) {
           options.onStdout(data.toString())
         }
       })
 
       proc.stderr?.on('data', (data) => {
+        restartTimer()
         stderr += data.toString()
         if (options.onStderr) {
           options.onStderr(data.toString())
@@ -496,7 +504,7 @@ export class DockerService {
         if (timedOut) {
           reject(
             new Error(
-              `Docker compose ${args[0]} did not finish in ${DOCKER.COMPOSE_COMMAND_TIMEOUT_MS / 60000} minutes and was stopped.\n\n` +
+              `Docker compose ${args[0]} wrote no output for ${DOCKER.COMPOSE_COMMAND_TIMEOUT_MS / 60000} minutes and was stopped.\n\n` +
                 `How to fix:\n` +
                 `- Check that Docker Desktop is running and responding\n` +
                 `- Check your internet connection if Docker is downloading images\n` +
