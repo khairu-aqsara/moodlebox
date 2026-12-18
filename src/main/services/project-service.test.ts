@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest'
+import { mkdtemp, rm } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { ProjectService, decideSyncedStatus } from './project-service'
 import { Project } from '../types'
 
@@ -355,6 +358,57 @@ describe('ProjectService - Security Validations', () => {
           (firstError && firstError.message !== '')
         expect(isValidError).toBe(true)
       }
+    })
+  })
+
+  describe('Duplicate Detection', () => {
+    let workspace: string
+    let project: Omit<Project, 'id' | 'createdAt'>
+
+    beforeEach(async () => {
+      workspace = await mkdtemp(join(tmpdir(), 'moodlebox-dup-'))
+      project = {
+        name: 'test',
+        port: 8080,
+        phpMyAdminPort: 8081,
+        moodleVersion: '4.4',
+        path: join(workspace, 'test'),
+        status: 'stopped'
+      }
+
+      const access = projectService as unknown as {
+        store: { get: Mock; set: Mock }
+        versionsData: { releases: (typeof mockVersions)[string][] }
+      }
+      let saved: Project[] = []
+      access.store.get.mockImplementation(() => saved)
+      access.store.set.mockImplementation((_key: string, value: Project[]) => {
+        saved = value
+      })
+      access.versionsData = { releases: Object.values(mockVersions) }
+
+      await projectService.createProject(project)
+    })
+
+    afterEach(async () => {
+      await rm(workspace, { recursive: true, force: true })
+    })
+
+    it('rejects a second project with the same name', async () => {
+      await expect(
+        projectService.createProject({ ...project, port: 9080, phpMyAdminPort: 9081 })
+      ).rejects.toThrow('A project with name "test" already exists')
+    })
+
+    it('rejects a second project at the same path', async () => {
+      await expect(
+        projectService.createProject({
+          ...project,
+          name: 'other',
+          port: 9080,
+          phpMyAdminPort: 9081
+        })
+      ).rejects.toThrow('A project already exists at')
     })
   })
 
