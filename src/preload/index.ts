@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 
 export interface AppSettings {
   theme: 'light' | 'dark'
@@ -49,7 +48,7 @@ const api = {
     delete: (id: string) => ipcRenderer.invoke('projects:delete', id),
     duplicate: (id: string, newName: string, newPort: number) =>
       ipcRenderer.invoke('projects:duplicate', id, newName, newPort),
-    openFolder: (path: string) => ipcRenderer.invoke('projects:openFolder', path),
+    openFolder: (id: string) => ipcRenderer.invoke('projects:openFolder', id),
     openBrowser: (port: number) => ipcRenderer.invoke('projects:openBrowser', port),
     getDefaultPath: () => ipcRenderer.invoke('projects:getDefaultPath'),
     onLog: (callback: (data: { id: string; log: string }) => void): (() => void) => {
@@ -93,7 +92,6 @@ const api = {
 // just add to the DOM global.
 if (process.contextIsolated) {
   try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
     contextBridge.exposeInMainWorld('api', api)
   } catch {
     // Error during context bridge setup - this is a critical error
@@ -101,8 +99,6 @@ if (process.contextIsolated) {
     // In preload, we can't use electron-log, so we rely on Electron's error handling
   }
 } else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
   // @ts-ignore (define in dts)
   window.api = api
 }

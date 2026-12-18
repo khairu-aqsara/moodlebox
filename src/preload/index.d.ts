@@ -1,8 +1,5 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
-
 declare global {
   interface Window {
-    electron: ElectronAPI
     api: {
       projects: {
         getAll: () => Promise<Project[]>
@@ -11,7 +8,7 @@ declare global {
         stop: (id: string) => Promise<void>
         delete: (id: string) => Promise<void>
         duplicate: (id: string, newName: string, newPort: number) => Promise<Project>
-        openFolder: (path: string) => Promise<void>
+        openFolder: (id: string) => Promise<void>
         openBrowser: (port: number) => Promise<void>
         getDefaultPath: () => Promise<string>
         onLog: (callback: (data: { id: string; log: string }) => void) => () => void

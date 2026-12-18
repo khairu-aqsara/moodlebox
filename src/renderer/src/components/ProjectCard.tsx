@@ -129,8 +129,8 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   }, [deleteProject, project.id])
 
   const handleOpenFolder = useCallback((): void => {
-    openFolder(project.path)
-  }, [openFolder, project.path])
+    openFolder(project.id)
+  }, [openFolder, project.id])
 
   const handleOpenBrowser = useCallback((): void => {
     openBrowser(project.port)

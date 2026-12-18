@@ -5,7 +5,10 @@ import {
   validateMoodleVersion,
   validatePath,
   validateProjectId,
-  validateProjectCreate
+  validateProjectCreate,
+  validateSettingsUpdate,
+  isAllowedExternalUrl,
+  isAppNavigation
 } from './validation'
 
 describe('validateProjectName', () => {
@@ -364,7 +367,7 @@ describe('validateProjectCreate', () => {
     })
   })
 
-  it('should accept valid project data with status', () => {
+  it('should ignore status from the renderer and set it to stopped', () => {
     const validProject = {
       name: 'Test Project',
       port: 8080,
@@ -379,7 +382,7 @@ describe('validateProjectCreate', () => {
       phpMyAdminPort: 8081,
       moodleVersion: '5.1',
       path: '/Users/test/moodle',
-      status: 'ready'
+      status: 'stopped'
     })
   })
 
@@ -481,5 +484,73 @@ describe('validateProjectCreate', () => {
         path: '/Users/test/moodle'
       })
     ).toThrow('Project name can only contain letters, numbers, spaces, hyphens, and underscores')
+  })
+})
+
+describe('validateSettingsUpdate', () => {
+  it('should accept valid theme and workspaceFolder', () => {
+    expect(validateSettingsUpdate({ theme: 'dark' })).toEqual({ theme: 'dark' })
+    expect(
+      validateSettingsUpdate({ theme: 'light', workspaceFolder: '/Users/test/MoodleBox' })
+    ).toEqual({ theme: 'light', workspaceFolder: '/Users/test/MoodleBox' })
+  })
+
+  it('should drop unknown keys', () => {
+    expect(validateSettingsUpdate({ theme: 'dark', evil: true, __proto__x: 1 })).toEqual({
+      theme: 'dark'
+    })
+    expect(validateSettingsUpdate({})).toEqual({})
+  })
+
+  it('should reject an invalid theme', () => {
+    expect(() => validateSettingsUpdate({ theme: 'blue' })).toThrow(
+      'Theme must be "light" or "dark"'
+    )
+    expect(() => validateSettingsUpdate({ theme: undefined })).toThrow(
+      'Theme must be "light" or "dark"'
+    )
+  })
+
+  it('should reject a non-string workspaceFolder', () => {
+    expect(() => validateSettingsUpdate({ workspaceFolder: 42 })).toThrow('Path must be a string')
+    expect(() => validateSettingsUpdate({ workspaceFolder: 'x'.repeat(501) })).toThrow(
+      'Path must be a string'
+    )
+  })
+
+  it('should reject non-object values', () => {
+    expect(() => validateSettingsUpdate(null)).toThrow('Settings update must be an object')
+    expect(() => validateSettingsUpdate('dark')).toThrow('Settings update must be an object')
+    expect(() => validateSettingsUpdate([])).toThrow('Settings update must be an object')
+  })
+})
+
+describe('isAllowedExternalUrl', () => {
+  it('should allow http and https URLs', () => {
+    expect(isAllowedExternalUrl('http://localhost:8080')).toBe(true)
+    expect(isAllowedExternalUrl('https://moodle.org/')).toBe(true)
+  })
+
+  it('should block other schemes and invalid URLs', () => {
+    expect(isAllowedExternalUrl('file:///etc/passwd')).toBe(false)
+    expect(isAllowedExternalUrl('smb://host/share')).toBe(false)
+    expect(isAllowedExternalUrl('javascript:alert(1)')).toBe(false)
+    expect(isAllowedExternalUrl('not a url')).toBe(false)
+  })
+})
+
+describe('isAppNavigation', () => {
+  it('should allow the loaded page with a different hash', () => {
+    expect(isAppNavigation('http://localhost:5173/#/a', 'http://localhost:5173/')).toBe(true)
+    expect(
+      isAppNavigation('file:///app/renderer/index.html#x', 'file:///app/renderer/index.html')
+    ).toBe(true)
+  })
+
+  it('should block navigation to another page or origin', () => {
+    expect(isAppNavigation('https://evil.example/', 'http://localhost:5173/')).toBe(false)
+    expect(isAppNavigation('http://localhost:5173/other', 'http://localhost:5173/')).toBe(false)
+    expect(isAppNavigation('file:///etc/passwd', 'file:///app/renderer/index.html')).toBe(false)
+    expect(isAppNavigation('not a url', 'http://localhost:5173/')).toBe(false)
   })
 })

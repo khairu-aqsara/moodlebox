@@ -1,4 +1,5 @@
 import { Project } from '../types'
+import type { AppSettings } from '../services/settings-service'
 
 /**
  * Input validation utilities for IPC handlers
@@ -89,6 +90,57 @@ export function validateProjectCreate(project: unknown): Omit<Project, 'id' | 'c
     phpMyAdminPort: validatePort(p.phpMyAdminPort),
     moodleVersion: validateMoodleVersion(p.moodleVersion),
     path: validatePath(p.path),
-    status: p.status || 'stopped'
+    status: 'stopped'
+  }
+}
+
+/**
+ * Validates a settings update from the renderer.
+ * Accepts only known keys with valid values and drops unknown keys.
+ */
+export function validateSettingsUpdate(val: unknown): Partial<AppSettings> {
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) {
+    throw new Error('Settings update must be an object')
+  }
+  const input = val as Record<string, unknown>
+  const updates: Partial<AppSettings> = {}
+
+  if ('theme' in input) {
+    if (input.theme !== 'light' && input.theme !== 'dark') {
+      throw new Error('Theme must be "light" or "dark"')
+    }
+    updates.theme = input.theme
+  }
+  if ('workspaceFolder' in input) {
+    updates.workspaceFolder = validatePath(input.workspaceFolder)
+  }
+  return updates
+}
+
+/**
+ * Returns true when a URL may be opened in the system browser (http: and https: only)
+ */
+export function isAllowedExternalUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Returns true when a navigation target stays on the page the app loaded.
+ * Only the hash may differ.
+ */
+export function isAppNavigation(targetUrl: string, appUrl: string): boolean {
+  try {
+    const target = new URL(targetUrl)
+    const app = new URL(appUrl)
+    target.hash = ''
+    app.hash = ''
+    return target.href === app.href
+  } catch {
+    return false
   }
 }
