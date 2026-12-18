@@ -27,6 +27,19 @@ vi.mock('electron-log', () => ({
   }
 }))
 
+// Mock electron (updateProject notifies open windows)
+vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: vi.fn(() => []) }
+}))
+
+// Mock lifecycle manager (stopProject loads it with a dynamic import)
+const lifecycleStopProject = vi.fn()
+vi.mock('./lifecycle-manager', () => ({
+  LifecycleManager: class {
+    stopProject = lifecycleStopProject
+  }
+}))
+
 // Mock docker service
 vi.mock('./docker-service', () => {
   class MockDockerService {
@@ -493,5 +506,73 @@ describe('decideSyncedStatus', () => {
   it('leaves stopped and error projects alone when nothing is running', () => {
     expect(decideSyncedStatus('stopped', containers({ running: false, healthy: false }))).toBeNull()
     expect(decideSyncedStatus('error', containers({ running: false, healthy: false }))).toBeNull()
+  })
+  it.each(['provisioning', 'installing', 'stopping', 'deleting'] as const)(
+    'moves a %s status left over after a restart to stopped when nothing is running',
+    (status) => {
+      expect(decideSyncedStatus(status, containers({ running: false, healthy: false }))).toBe(
+        'stopped'
+      )
+    }
+  )
+
+  it.each(['provisioning', 'installing', 'stopping', 'deleting'] as const)(
+    'moves a %s status left over after a restart to ready when containers are healthy',
+    (status) => {
+      expect(decideSyncedStatus(status, containers({}))).toBe('ready')
+    }
+  )
+})
+
+interface SyncTestAccess {
+  store: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> }
+  operationsInFlight: Set<string>
+  isSyncProtected(project: Project): boolean
+}
+
+const savedProject = (status: Project['status']): Project => ({
+  id: 'p1',
+  name: 'Test Project',
+  moodleVersion: '4.4',
+  port: 8080,
+  phpMyAdminPort: 8081,
+  path: '/tmp/moodlebox-test/p1',
+  status,
+  createdAt: '2026-01-01T00:00:00.000Z'
+})
+
+describe('ProjectService - isSyncProtected', () => {
+  it.each(['provisioning', 'installing', 'starting', 'waiting', 'stopping', 'deleting'] as const)(
+    'does not protect a %s status left over after a restart',
+    (status) => {
+      const service = new ProjectService() as unknown as SyncTestAccess
+      expect(service.operationsInFlight.size).toBe(0)
+      expect(service.isSyncProtected(savedProject(status))).toBe(false)
+    }
+  )
+
+  it('protects a project while an operation is in flight', () => {
+    const service = new ProjectService() as unknown as SyncTestAccess
+    service.operationsInFlight.add('p1')
+    expect(service.isSyncProtected(savedProject('stopped'))).toBe(true)
+  })
+})
+
+describe('ProjectService - stopProject', () => {
+  it('sets status error with the message when the stop fails', async () => {
+    const service = new ProjectService()
+    const access = service as unknown as SyncTestAccess
+    let projects: Project[] = [savedProject('ready')]
+    access.store.get.mockImplementation(() => projects)
+    access.store.set.mockImplementation((_key: string, value: Project[]) => {
+      projects = value
+    })
+    lifecycleStopProject.mockRejectedValueOnce(new Error('compose stop timed out'))
+
+    await service.stopProject('p1')
+
+    expect(projects[0].status).toBe('error')
+    expect(projects[0].errorMessage).toContain('compose stop timed out')
+    expect(access.operationsInFlight.has('p1')).toBe(false)
   })
 })
