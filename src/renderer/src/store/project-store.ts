@@ -9,7 +9,7 @@ interface ProjectStore {
   deleteProject: (id: string) => Promise<void>
   startProject: (id: string) => Promise<void>
   stopProject: (id: string) => Promise<void>
-  openFolder: (path: string) => Promise<void>
+  openFolder: (id: string) => Promise<void>
   openBrowser: (port: number) => Promise<void>
 }
 
@@ -82,9 +82,9 @@ export const useProjectStore = create<ProjectStore>((set) => ({
     }
   },
 
-  openFolder: async (path) => {
+  openFolder: async (id) => {
     try {
-      await window.api.projects.openFolder(path)
+      await window.api.projects.openFolder(id)
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred'
       console.error('Failed to open folder:', errorMessage)

@@ -11,7 +11,10 @@ import {
   validateProjectCreate,
   validateProjectId,
   validateProjectName,
-  validatePort
+  validatePort,
+  validateSettingsUpdate,
+  isAllowedExternalUrl,
+  isAppNavigation
 } from './utils/validation'
 
 // Configure electron-log for production file logging
@@ -132,8 +135,19 @@ function createWindow(): BrowserWindow {
   })
 
   window.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (isAllowedExternalUrl(details.url)) {
+      shell.openExternal(details.url)
+    } else {
+      log.warn(`Blocked opening URL with a disallowed scheme: ${details.url}`)
+    }
     return { action: 'deny' }
+  })
+
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!isAppNavigation(url, window.webContents.getURL())) {
+      event.preventDefault()
+      log.warn(`Blocked navigation away from the app: ${url}`)
+    }
   })
 
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
@@ -190,8 +204,12 @@ function setupIPCHandlers(): void {
   )
 
   // Open project folder
-  ipcMain.handle('projects:openFolder', (_, path: string) => {
-    shell.openPath(path)
+  ipcMain.handle('projects:openFolder', async (_, id: unknown) => {
+    const project = projectService.getProject(validateProjectId(id))
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    await shell.openPath(project.path)
   })
 
   // Open in browser
@@ -221,8 +239,8 @@ function setupIPCHandlers(): void {
   })
 
   // Get project logs
-  ipcMain.handle('projects:getLogs', async (_, id: string) => {
-    return await projectService.getProjectLogs(id)
+  ipcMain.handle('projects:getLogs', async (_, id: unknown) => {
+    return await projectService.getProjectLogs(validateProjectId(id))
   })
 
   // Get log file path (for debugging/support)
@@ -244,7 +262,8 @@ function setupIPCHandlers(): void {
     return settingsService.getSettings()
   })
 
-  ipcMain.handle('settings:update', (_, updates) => {
+  ipcMain.handle('settings:update', (_, input: unknown) => {
+    const updates = validateSettingsUpdate(input)
     const newSettings = settingsService.updateSettings(updates)
     // If workspace folder changed, reconfigure log location
     if (updates.workspaceFolder) {
