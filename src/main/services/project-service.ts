@@ -1,5 +1,5 @@
 import { Project, VersionsData, ProgressInfo, MoodleVersion } from '../types'
-import { promises as fs } from 'fs'
+import { promises as fs, createWriteStream, WriteStream } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 import { DockerService, ContainerStatusSummary } from './docker-service'
 import { ComposeGenerator, HOST_BIND_ADDRESS, bindPortsToLocalhost } from './compose-generator'
@@ -7,7 +7,7 @@ import { BrowserWindow } from 'electron'
 import Store from 'electron-store'
 import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
-import { join, sep, resolve } from 'path'
+import { join, sep, resolve, dirname } from 'path'
 import { PROJECT_SYNC, PORTS } from '../constants'
 
 interface ProjectStoreSchema {
@@ -43,6 +43,26 @@ export function decideSyncedStatus(
   }
   if (current === 'stopped' || current === 'error') return null
   return 'stopped'
+}
+
+// The log of the last start, kept in the project folder so the logs dialog can show
+// why a start or an installation failed after the app sends its lines to the window.
+const START_LOG_DIR = '.moodledocks'
+const START_LOG_FILE = join(START_LOG_DIR, 'start.log')
+
+/**
+ * Open a new start log for the project. Returns null when the project folder is missing,
+ * so the start can still report "Project folder not found" instead of creating the folder.
+ */
+async function openStartLog(projectPath: string): Promise<WriteStream | null> {
+  try {
+    await fs.mkdir(join(projectPath, START_LOG_DIR))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null
+  }
+  const stream = createWriteStream(join(projectPath, START_LOG_FILE))
+  stream.on('error', (error) => log.warn('Could not write the start log:', error))
+  return stream
 }
 
 export class ProjectService {
@@ -856,11 +876,7 @@ export class ProjectService {
 
     // Generate new project path (cross-platform)
     const projectSlug = newName.toLowerCase().replace(/\s+/g, '-')
-    // Extract workspace folder by removing last path segment
-    const pathParts = sourceProject.path.split(/[/\\]/).filter(Boolean)
-    pathParts.pop() // Remove project name
-    const workspaceFolder = pathParts.length > 0 ? join(...pathParts) : sourceProject.path
-    const newPath = join(workspaceFolder, projectSlug)
+    const newPath = join(dirname(sourceProject.path), projectSlug)
 
     // Check if path already exists
     const duplicatePath = existingProjects.find((p) => p.path === newPath)
@@ -896,28 +912,7 @@ export class ProjectService {
     // Create project directory
     await fs.mkdir(newPath, { recursive: true })
 
-    // Copy docker-compose.yml if it exists (update port in the copy)
-    try {
-      const composePath = join(sourceProject.path, 'docker-compose.yml')
-      const composeContent = await fs.readFile(composePath, 'utf-8')
-
-      // Replace port numbers in docker-compose.yml
-      const updatedCompose = composeContent
-        .replace(
-          new RegExp(`"(?:127\\.0\\.0\\.1:)?${sourceProject.port}:80"`, 'g'),
-          `"${HOST_BIND_ADDRESS}:${newPort}:80"`
-        )
-        .replace(
-          new RegExp(`"(?:127\\.0\\.0\\.1:)?${sourceProject.phpMyAdminPort}:80"`, 'g'),
-          `"${HOST_BIND_ADDRESS}:${phpMyAdminPort}:80"`
-        )
-
-      await fs.writeFile(join(newPath, 'docker-compose.yml'), updatedCompose)
-    } catch (error) {
-      log.warn('Could not copy docker-compose.yml, will be generated on first start:', error)
-    }
-
-    // Create the project in the store (this will generate docker-compose.yml if missing)
+    // Create the project in the store. This generates docker-compose.yml for the new port.
     const newProject = await this.createProject(duplicatedProject)
 
     log.info(`Project "${sourceProject.name}" duplicated as "${newName}"`)
@@ -980,10 +975,11 @@ export class ProjectService {
    * 6. Configuring Moodle (disabling password policy, restoring sample course)
    * 7. Waiting for HTTP server to respond
    *
-   * Progress updates are sent via the `onLog` callback and project status updates.
+   * Progress updates are sent via the `sendLog` callback and project status updates.
+   * Each log line is also written to `.moodledocks/start.log` in the project folder.
    *
    * @param id - Project ID to start
-   * @param onLog - Optional callback for log messages during startup
+   * @param sendLog - Optional callback for log messages during startup
    * @throws {Error} If Docker not available, project not found, or startup fails
    *
    * @example
@@ -993,10 +989,15 @@ export class ProjectService {
    * })
    * ```
    */
-  async startProject(id: string, onLog?: (log: string) => void): Promise<void> {
+  async startProject(id: string, sendLog?: (log: string) => void): Promise<void> {
     const project = this.getProject(id)
     if (!project) throw new Error('Project not found')
     this.operationsInFlight.add(id)
+    const startLog = await openStartLog(project.path)
+    const onLog = (line: string): void => {
+      startLog?.write(line.endsWith('\n') ? line : `${line}\n`)
+      sendLog?.(line)
+    }
     try {
       // Get version data — support both "5.2" (new) and "5.2.0" (legacy) stored formats
       const version = this.versionsData?.releases.find(
@@ -1060,6 +1061,7 @@ export class ProjectService {
         onLog?.(`❌ Failed to start project: ${errorMessage}`)
       }
     } finally {
+      startLog?.end()
       this.operationsInFlight.delete(id)
     }
   }
@@ -1096,14 +1098,15 @@ export class ProjectService {
   }
 
   /**
-   * Get Docker container logs for a project
+   * Get the logs for a project
    *
-   * Retrieves the last 500 lines of logs from all containers in the project's
-   * docker-compose setup. Useful for debugging container issues.
+   * Returns the log of the last start, then the last 500 lines of logs from all
+   * containers in the project's docker-compose setup. When Docker cannot return the
+   * container logs, the result holds the reason instead, so the start log still shows.
    *
    * @param id - Project ID to get logs for
-   * @returns Log output from all containers (last 500 lines)
-   * @throws {Error} If project not found or log retrieval fails
+   * @returns The start log and the container log output
+   * @throws {Error} If project not found
    *
    * @example
    * ```typescript
@@ -1115,7 +1118,9 @@ export class ProjectService {
     const project = this.getProject(id)
     if (!project) throw new Error('Project not found')
 
-    return new Promise((resolve, reject) => {
+    const startLog = await fs.readFile(join(project.path, START_LOG_FILE), 'utf-8').catch(() => '')
+
+    const containerLogs = await new Promise<string>((resolve, reject) => {
       // Use cross-platform spawn options
       const spawnOptions: {
         cwd: string
@@ -1156,7 +1161,10 @@ export class ProjectService {
       proc.on('error', (err: Error) => {
         reject(err)
       })
-    })
+    }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)))
+
+    if (!startLog) return containerLogs
+    return `=== Last start ===\n${startLog}\n=== Container logs ===\n${containerLogs}`
   }
 
   private async createConfigFiles(

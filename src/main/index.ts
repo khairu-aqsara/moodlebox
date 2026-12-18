@@ -335,18 +335,20 @@ app.whenReady().then(async () => {
     await projectService.loadVersionsData()
     log.info('Versions data loaded successfully')
 
-    // Sync project states with Docker reality
-    // This ensures the database reflects reality on app startup
-    // Use force=true to bypass debounce on startup
-    log.info('Syncing project states...')
-    await projectService.syncProjectStates(true)
-    log.info('Project states synced')
-
     setupIPCHandlers()
 
     log.info('Creating window...')
     mainWindow = createWindow()
     log.info('Window created successfully')
+
+    // Sync project states with Docker reality in the background, so a slow or hung
+    // Docker cannot keep the window from opening. The window gets the new states
+    // through project:updated. Use force=true to bypass debounce on startup.
+    log.info('Syncing project states...')
+    projectService
+      .syncProjectStates(true)
+      .then(() => log.info('Project states synced'))
+      .catch((error) => log.error('Failed to sync project states:', error))
 
     // Handle app activation (e.g., clicking dock icon on macOS)
     app.on('activate', function () {

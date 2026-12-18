@@ -88,10 +88,22 @@ export class DockerService {
     }
 
     // Check Docker status
+    // A hung daemon can keep `docker info` open, so give up and report Docker as unavailable.
     const isInstalled = await new Promise<boolean>((resolve) => {
       const proc = spawn('docker', ['info'], { windowsHide: true, env: process.env })
-      proc.on('close', (code) => resolve(code === 0))
-      proc.on('error', () => resolve(false))
+      const timer = setTimeout(() => {
+        log.warn(`docker info did not answer in ${DOCKER.INFO_TIMEOUT_MS / 1000} seconds`)
+        proc.kill()
+        resolve(false)
+      }, DOCKER.INFO_TIMEOUT_MS)
+      proc.on('close', (code) => {
+        clearTimeout(timer)
+        resolve(code === 0)
+      })
+      proc.on('error', () => {
+        clearTimeout(timer)
+        resolve(false)
+      })
     })
 
     // Update cache
@@ -453,6 +465,15 @@ export class DockerService {
       })
 
       let stderr = ''
+      let timedOut = false
+
+      // `logs --follow` runs until it is stopped, so only finite commands get a time limit.
+      const timer = args.includes('--follow')
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true
+            proc.kill()
+          }, DOCKER.COMPOSE_COMMAND_TIMEOUT_MS)
 
       proc.stdout?.on('data', (data) => {
         if (options.onStdout) {
@@ -468,19 +489,31 @@ export class DockerService {
       })
 
       proc.on('close', (code) => {
+        clearTimeout(timer)
         if (options.onClose && code !== null) {
           options.onClose(code)
         }
-        if (code === 0) {
+        if (timedOut) {
+          reject(
+            new Error(
+              `Docker compose ${args[0]} did not finish in ${DOCKER.COMPOSE_COMMAND_TIMEOUT_MS / 60000} minutes and was stopped.\n\n` +
+                `How to fix:\n` +
+                `- Check that Docker Desktop is running and responding\n` +
+                `- Check your internet connection if Docker is downloading images\n` +
+                `- Try again`
+            )
+          )
+        } else if (code === 0) {
           resolve()
         } else {
           // Create detailed error message with suggestions
-          const errorMsg = this.parseDockerError(code, stderr, args)
+          const errorMsg = DockerService.parseDockerError(code, stderr, args)
           reject(new Error(errorMsg))
         }
       })
 
       proc.on('error', (err) => {
+        clearTimeout(timer)
         // Node reports a missing cwd as "spawn docker ENOENT", the same as a missing binary.
         if (!existsSync(options.cwd)) {
           reject(new Error(`Project folder not found: ${options.cwd}`))
@@ -522,18 +555,23 @@ export class DockerService {
   }
 
   /**
-   * Parse Docker errors and provide helpful suggestions
+   * Parse Docker errors and provide helpful suggestions.
+   *
+   * Compose writes its progress ("Container m51-db-1  Starting", "Network m51_default  Created")
+   * to stderr too, so each check matches a full Docker error phrase, not a single word.
    */
-  private parseDockerError(code: number | null, stderr: string, args: string[]): string {
+  static parseDockerError(code: number | null, stderr: string, args: string[]): string {
     const lowerStderr = stderr.toLowerCase()
+    const has = (...phrases: string[]): boolean => phrases.some((p) => lowerStderr.includes(p))
 
     // Docker daemon not running or restarted
     if (
-      lowerStderr.includes('cannot connect to docker daemon') ||
-      lowerStderr.includes('is the docker daemon running') ||
-      lowerStderr.includes('connection refused') ||
-      lowerStderr.includes('docker daemon') ||
-      lowerStderr.includes('daemon is not running')
+      has(
+        'cannot connect to the docker daemon',
+        'cannot connect to docker daemon',
+        'is the docker daemon running',
+        'daemon is not running'
+      )
     ) {
       return (
         `Docker daemon is not running (exit code ${code})\n\n` +
@@ -547,13 +585,7 @@ export class DockerService {
     }
 
     // Permission denied or permission changes
-    if (
-      lowerStderr.includes('permission denied') ||
-      lowerStderr.includes('dial unix') ||
-      lowerStderr.includes('permission') ||
-      lowerStderr.includes('access denied') ||
-      lowerStderr.includes('unauthorized')
-    ) {
+    if (has('permission denied')) {
       return (
         `Docker permission error (exit code ${code})\n\n` +
         `Error: ${stderr}\n\n` +
@@ -568,11 +600,10 @@ export class DockerService {
     }
 
     // Port already in use
-    if (
-      lowerStderr.includes('port is already allocated') ||
-      lowerStderr.includes('address already in use')
-    ) {
-      const portMatch = stderr.match(/(\d+)/)
+    if (has('port is already allocated', 'address already in use')) {
+      // "Bind for 0.0.0.0:8080 failed: port is already allocated" or
+      // "listen tcp4 0.0.0.0:8080: bind: address already in use"
+      const portMatch = stderr.match(/0\.0\.0\.0:(\d+)/) ?? stderr.match(/:(\d+)(?: failed|: bind)/)
       const port = portMatch ? portMatch[1] : 'unknown'
       return (
         `Port ${port} is already in use (exit code ${code})\n\n` +
@@ -587,7 +618,16 @@ export class DockerService {
     }
 
     // Image not found
-    if (lowerStderr.includes('not found') || lowerStderr.includes('no such image')) {
+    if (
+      has(
+        'no such image',
+        'manifest unknown',
+        'pull access denied',
+        'repository does not exist',
+        'not found: manifest'
+      ) ||
+      /manifest for \S+ not found/.test(lowerStderr)
+    ) {
       return (
         `Docker image not found (exit code ${code})\n\n` +
         `Error: ${stderr}\n\n` +
@@ -600,10 +640,14 @@ export class DockerService {
 
     // Network issues
     if (
-      lowerStderr.includes('network') ||
-      lowerStderr.includes('timeout') ||
-      lowerStderr.includes('connection') ||
-      lowerStderr.includes('unreachable')
+      has(
+        'no such host',
+        'i/o timeout',
+        'tls handshake timeout',
+        'network is unreachable',
+        'temporary failure in name resolution',
+        'client.timeout exceeded'
+      )
     ) {
       return (
         `Docker network error (exit code ${code})\n\n` +
@@ -618,12 +662,7 @@ export class DockerService {
     }
 
     // Container/image issues
-    if (
-      lowerStderr.includes('container') ||
-      lowerStderr.includes('no such container') ||
-      lowerStderr.includes('container name') ||
-      lowerStderr.includes('already exists')
-    ) {
+    if (has('is already in use by container', 'no such container')) {
       return (
         `Docker container error (exit code ${code})\n\n` +
         `Error: ${stderr}\n\n` +
@@ -637,11 +676,12 @@ export class DockerService {
 
     // File system or volume issues
     if (
-      lowerStderr.includes('volume') ||
-      lowerStderr.includes('mount') ||
-      lowerStderr.includes('file system') ||
-      lowerStderr.includes('path') ||
-      lowerStderr.includes('directory')
+      has(
+        'bind source path does not exist',
+        'invalid mount config',
+        'error while mounting volume',
+        'mounts denied'
+      )
     ) {
       return (
         `Docker volume/filesystem error (exit code ${code})\n\n` +
@@ -655,11 +695,7 @@ export class DockerService {
     }
 
     // Disk space
-    if (
-      lowerStderr.includes('no space left') ||
-      lowerStderr.includes('disk') ||
-      lowerStderr.includes('storage')
-    ) {
+    if (has('no space left on device')) {
       return (
         `Insufficient disk space (exit code ${code})\n\n` +
         `Error: ${stderr}\n\n` +
