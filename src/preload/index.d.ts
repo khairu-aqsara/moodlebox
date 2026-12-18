@@ -21,6 +21,9 @@ declare global {
         checkDocker: () => Promise<boolean>
         syncStates: () => Promise<void>
         getLogs: (id: string) => Promise<string>
+        getInstalledRelease: (
+          id: string
+        ) => Promise<{ release: string; buildDate: string } | undefined>
       }
       app: {
         getLogPath: () => Promise<string>

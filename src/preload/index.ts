@@ -73,7 +73,8 @@ const api = {
     },
     checkDocker: () => ipcRenderer.invoke('projects:checkDocker'),
     syncStates: () => ipcRenderer.invoke('projects:syncStates'),
-    getLogs: (id: string) => ipcRenderer.invoke('projects:getLogs', id)
+    getLogs: (id: string) => ipcRenderer.invoke('projects:getLogs', id),
+    getInstalledRelease: (id: string) => ipcRenderer.invoke('projects:getInstalledRelease', id)
   },
   app: {
     getLogPath: () => ipcRenderer.invoke('app:getLogPath'),

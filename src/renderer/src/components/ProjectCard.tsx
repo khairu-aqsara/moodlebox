@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useMemo } from 'react'
+import { memo, useState, useCallback, useMemo, useEffect } from 'react'
 import { Project } from '../types'
 import {
   AlertTriangle,
@@ -64,6 +64,18 @@ const CHIP_TONE: Record<StatusTone, string> = {
   fault: 'bg-danger-soft text-danger'
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// Dates read "12 Nov 2026" whatever the system locale, so day and month can't be swapped.
+function formatDate(year: number, monthIndex: number, day: number): string {
+  return `${day} ${MONTHS[monthIndex]} ${year}`
+}
+
+function formatBuildDate(buildDate: string): string {
+  const [year, month, day] = buildDate.split('-').map(Number)
+  return formatDate(year, month - 1, day)
+}
+
 const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
@@ -77,8 +89,30 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
 
   const statusConfig = STATUS_CONFIG[project.status]
 
+  const [installedRelease, setInstalledRelease] = useState<{
+    release: string
+    buildDate: string
+  }>()
+
+  // Re-read on every status change: the code appears on disk during the first start.
+  useEffect(() => {
+    let cancelled = false
+    window.api.projects.getInstalledRelease(project.id).then((release) => {
+      if (!cancelled) setInstalledRelease(release)
+    })
+    return (): void => {
+      cancelled = true
+    }
+  }, [project.id, project.status])
+
+  const versionText = installedRelease
+    ? `${installedRelease.release} · built ${formatBuildDate(installedRelease.buildDate)}`
+    : project.moodleVersion
+
   const lastUsedDate = useMemo(() => {
-    return project.lastUsed ? new Date(project.lastUsed).toLocaleDateString() : null
+    if (!project.lastUsed) return null
+    const used = new Date(project.lastUsed)
+    return formatDate(used.getFullYear(), used.getMonth(), used.getDate())
   }, [project.lastUsed])
 
   const handleStart = useCallback((): void => {
@@ -133,7 +167,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
         <div
           className="relative border-b border-rule py-6"
           role="article"
-          aria-label={`Project ${project.name}, Moodle version ${project.moodleVersion}, status ${statusConfig.text}`}
+          aria-label={`Project ${project.name}, Moodle version ${versionText}, status ${statusConfig.text}`}
         >
           <span aria-live="polite" aria-atomic="true" className="sr-only">
             Project {project.name} is {statusConfig.text}
@@ -146,7 +180,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                   {project.name}
                 </h3>
                 <span className="text-sm text-muted-foreground">
-                  Moodle <span className="font-mono">{project.moodleVersion}</span>
+                  Moodle <span className="font-mono">{versionText}</span>
                 </span>
               </div>
 
