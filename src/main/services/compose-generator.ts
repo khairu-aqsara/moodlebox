@@ -94,7 +94,7 @@ export class ComposeGenerator {
       start_period: 60s
   
   phpmyadmin:
-    image: phpmyadmin:latest
+    image: phpmyadmin:5
     ports:
       - "${project.phpMyAdminPort}:80"
     environment:
