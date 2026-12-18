@@ -67,34 +67,9 @@ test: ['CMD', 'mysqladmin', 'ping', '-h', 'localhost', '-u', 'root', '--password
 
 ## Remaining Tasks
 
-### P0: Critical Security (Immediate Action Required)
+### P0: Critical Security
 
-#### 1. Enable Electron Sandbox
-
-**File:** src/main/index.ts:108
-**Current:** `sandbox: false`
-**Required:** `sandbox: true`
-
-#### 2. Add Explicit Security Preferences
-
-**File:** src/main/index.ts:106-109
-**Add:** `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`
-
-#### 3. Fix Path Traversal Validation
-
-**File:** src/main/services/project-service.ts:489-491
-**Current:** Logs warning only
-**Required:** Throw error to reject invalid paths
-
-#### 4. Add IPC Input Validation
-
-**Files:** src/main/index.ts (IPC handlers)
-**Required:** Add Zod schema validation for all IPC inputs
-
-#### 5. Fix Dependency Vulnerabilities
-
-**File:** package.json
-**Required:** Update vulnerable dependencies (form-data, request, tough-cookie)
+All P0 items are done: Electron sandbox, explicit security preferences, path traversal validation and IPC input validation (see Completed Tasks below), and the dependency vulnerabilities (see Low Priority / Non-Issues).
 
 ---
 
@@ -215,35 +190,9 @@ const ProjectCreateSchema = {
 
 ### Pre-existing TypeScript Errors in Renderer Process
 
-**Status:** Informational
-**Priority:** Low
-**Files:** src/renderer/src/\*_/_.tsx
+**Status:** Resolved
 
-**Issue:** TypeScript compilation shows 9 errors in React components:
-
-```
-src/renderer/src/App.tsx(6,17): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/Dashboard.tsx(15,62): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/NewProjectModal.tsx(77,69): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/ProjectCard.tsx(42,61): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/ProjectCard.tsx(298,33): error TS2367: This comparison appears to be unintentional...
-src/renderer/src/components/SettingsModal.tsx(11,65): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/ui/dialog.tsx(57,43): error TS2503: Cannot find namespace 'JSX'.
-src/renderer/src/components/ui/dialog.tsx(65,43): error TS2503: Cannot find namespace 'JSX'.
-```
-
-**Why This Is Low Priority:**
-
-1. These are pre-existing issues, not introduced by security changes
-2. The main process typecheck passes (all security fixes are in main process)
-3. Related to React 19 + TypeScript configuration, not runtime errors
-4. App builds and runs correctly despite these type errors
-
-**When to Address:**
-
-- During TypeScript configuration cleanup
-- When upgrading React/TypeScript versions
-- As part of general code quality improvements
+The renderer TypeScript errors listed in earlier versions of this plan no longer occur. `npm run typecheck` passes for both the main and the renderer process.
 
 ---
 
@@ -259,5 +208,5 @@ src/renderer/src/components/ui/dialog.tsx(65,43): error TS2503: Cannot find name
 **Deferred Tasks:**
 
 1. Implement credential encryption for docker-compose.yml (P2 - High)
-2. Fix pre-existing renderer TypeScript errors (Low)
+2. ~~Fix pre-existing renderer TypeScript errors~~ (done, typecheck passes)
 3. ~~Replace electron-icon-builder to eliminate dev-only vulnerabilities~~ (done 2026-11-03)

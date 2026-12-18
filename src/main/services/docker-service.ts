@@ -116,51 +116,6 @@ export class DockerService {
   }
 
   /**
-   * Clear Docker status cache (useful when Docker state might have changed)
-   */
-  clearDockerStatusCache(): void {
-    this.dockerStatusCache = null
-  }
-
-  /**
-   * Check if project containers are running
-   */
-  async areContainersRunning(projectPath: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const proc = spawn('docker', ['compose', 'ps', '--format', 'json'], {
-        cwd: projectPath,
-        windowsHide: true,
-        env: process.env
-      })
-
-      let output = ''
-      proc.stdout?.on('data', (data) => {
-        output += data.toString()
-      })
-
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          resolve(false)
-          return
-        }
-
-        try {
-          const parsed = JSON.parse(output)
-          const containers = Array.isArray(parsed) ? parsed : [parsed]
-
-          // Check if at least one container is running
-          const hasRunning = containers.some((c: { State?: string }) => c.State === 'running')
-          resolve(hasRunning)
-        } catch {
-          resolve(false)
-        }
-      })
-
-      proc.on('error', () => resolve(false))
-    })
-  }
-
-  /**
    * Get container status summary for a project
    *
    * Checks the status of all containers in a project's docker-compose setup.
@@ -281,17 +236,6 @@ export class DockerService {
     if (options.removeVolumes) {
       args.push('--volumes') // Remove named volumes
       args.push('--remove-orphans') // Remove orphaned containers
-    }
-    return this.runDockerCompose(args, options)
-  }
-
-  /**
-   * Get container logs
-   */
-  async composeLogs(options: DockerCommand & { follow?: boolean }): Promise<void> {
-    const args = ['logs']
-    if (options.follow) {
-      args.push('--follow')
     }
     return this.runDockerCompose(args, options)
   }

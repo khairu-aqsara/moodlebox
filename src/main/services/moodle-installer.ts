@@ -41,11 +41,18 @@ export const FINALISE_SITE_PHP = [
 const INSTALL_CHECK_ATTEMPTS = 3
 const INSTALL_CHECK_RETRY_DELAY_MS = 2000
 
+/** Read the generated database password from the project's docker-compose.yml */
+async function readDbPassword(projectPath: string): Promise<string> {
+  const composeContent = await fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
+  const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
+  return passwordMatch ? passwordMatch[1] : 'moodle'
+}
+
 export class MoodleInstaller {
   /**
    * Create initial config.php file from template
    */
-  async createConfig(projectPath: string, port: number, version: MoodleVersion): Promise<void> {
+  async createConfig(projectPath: string, port: number): Promise<void> {
     // Read config template
     const templatePath = getAssetPath('config.php')
 
@@ -54,9 +61,7 @@ export class MoodleInstaller {
     let configContent = await fs.readFile(templatePath, 'utf-8')
 
     // Read docker-compose.yml to get the generated database password
-    const composeContent = await fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
-    const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
-    const dbPassword = passwordMatch ? passwordMatch[1] : 'moodle'
+    const dbPassword = await readDbPassword(projectPath)
 
     // Replace placeholders
     configContent = configContent.replace('http://localhost:8080', `http://localhost:${port}`)
@@ -79,16 +84,6 @@ export class MoodleInstaller {
 
     // Remove Redis session handling if present (we don't have Redis in docker-compose)
     configContent = configContent.replace(/\/\/ Session settings.*?\$CFG->pathtophp[^\n]*\n/s, '')
-
-    // For Moodle 5.1+ with webroot, we need to adjust dirroot
-    if (version.webroot) {
-      // dirroot should still be /var/www/html, not /var/www/html/public
-      // The webserver DocumentRoot points to /public, but dirroot is the main directory
-      configContent = configContent.replace(
-        "$CFG->dirroot   = '/var/www/html';",
-        "$CFG->dirroot   = '/var/www/html';"
-      )
-    }
 
     // Write config.php to local moodlecode folder (which is mounted in container)
     const configPath = join(projectPath, 'moodlecode', 'config.php')
@@ -149,9 +144,7 @@ export class MoodleInstaller {
     onLog?.('🧹 Cleaning up partial installation...')
 
     // Get database password from docker-compose.yml
-    const composeContent = await fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
-    const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
-    const dbPassword = passwordMatch ? passwordMatch[1] : 'moodle'
+    const dbPassword = await readDbPassword(projectPath)
 
     // Drop and recreate the database using mysql command
     // IMPORTANT: We execute mysql INSIDE the db container (docker compose exec db mysql),
@@ -220,7 +213,7 @@ export class MoodleInstaller {
     await this.fixPermissions(projectPath, onLog)
 
     // Create config.php
-    await this.createConfig(projectPath, port, version)
+    await this.createConfig(projectPath, port)
 
     // If composer is required, run composer install
     if (version.composer) {
@@ -331,9 +324,7 @@ export class MoodleInstaller {
    * false and the install drops the database.
    */
   async isInstalled(projectPath: string): Promise<boolean> {
-    const composeContent = await fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
-    const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
-    const dbPassword = passwordMatch ? passwordMatch[1] : 'moodle'
+    const dbPassword = await readDbPassword(projectPath)
 
     let lastError: Error | undefined
     for (let attempt = 1; attempt <= INSTALL_CHECK_ATTEMPTS; attempt++) {

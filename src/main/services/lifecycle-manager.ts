@@ -2,7 +2,6 @@ import { Project, ProgressInfo, MoodleVersion } from '../types'
 import { cloneMoodle, isCodePresent, overallClonePercent, resolveLatestTag } from './git-service'
 import { MoodleInstaller } from './moodle-installer'
 import { DockerService } from './docker-service'
-import fetch from 'node-fetch'
 import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
 import { HTTP_WAIT, CRON_READY_MARKER } from '../constants'
@@ -265,7 +264,7 @@ export class LifecycleManager {
   private async waitForHttp(
     port: number,
     onLog?: (log: string) => void,
-    timeoutMs = 60000
+    timeoutMs = HTTP_WAIT.TIMEOUT_MS
   ): Promise<void> {
     const startTime = Date.now()
     const url = `http://localhost:${port}`
@@ -285,7 +284,7 @@ export class LifecycleManager {
             headers: {
               'User-Agent': 'MoodleDocks/1.0'
             }
-          } as RequestInit)
+          })
 
           if (timeoutId) {
             clearTimeout(timeoutId)
