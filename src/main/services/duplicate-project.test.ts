@@ -70,9 +70,9 @@ describe('duplicateProject', () => {
 
     const sourceCompose = await readCompose(source.path)
     const copyCompose = await readCompose(copy.path)
-    expect(copyCompose).toContain(`"${copy.dbPort}:3306"`)
-    expect(copyCompose).not.toContain(`"${source.dbPort}:3306"`)
-    expect(copyCompose).toContain('"18100:80"')
+    expect(copyCompose).toContain(`:${copy.dbPort}:3306"`)
+    expect(copyCompose).not.toContain(`:${source.dbPort}:3306"`)
+    expect(copyCompose).toContain(':18100:80"')
     expect(dbPassword(copyCompose)).toBeDefined()
     expect(dbPassword(copyCompose)).not.toBe(dbPassword(sourceCompose))
   })
