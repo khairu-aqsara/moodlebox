@@ -81,6 +81,9 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
   const [logs, setLogs] = useState<string>('')
   const [logsLoading, setLogsLoading] = useState(false)
+  // A failed start, stop or delete request. Failures inside the start itself arrive
+  // as project.errorMessage instead.
+  const [actionError, setActionError] = useState<string>()
   const startProject = useProjectStore((state) => state.startProject)
   const stopProject = useProjectStore((state) => state.stopProject)
   const deleteProject = useProjectStore((state) => state.deleteProject)
@@ -115,18 +118,28 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
     return formatDate(used.getFullYear(), used.getMonth(), used.getDate())
   }, [project.lastUsed])
 
+  const runAction = useCallback(async (action: string, run: () => Promise<void>): Promise<void> => {
+    setActionError(undefined)
+    try {
+      await run()
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+      setActionError(`Could not ${action} the project: ${errorMessage}`)
+    }
+  }, [])
+
   const handleStart = useCallback((): void => {
-    startProject(project.id)
-  }, [startProject, project.id])
+    runAction('start', () => startProject(project.id))
+  }, [runAction, startProject, project.id])
 
   const handleStop = useCallback(async (): Promise<void> => {
-    await stopProject(project.id)
-  }, [stopProject, project.id])
+    await runAction('stop', () => stopProject(project.id))
+  }, [runAction, stopProject, project.id])
 
   const handleDeleteConfirm = useCallback((): void => {
-    deleteProject(project.id)
     setDeleteDialogOpen(false)
-  }, [deleteProject, project.id])
+    runAction('delete', () => deleteProject(project.id))
+  }, [runAction, deleteProject, project.id])
 
   const handleOpenFolder = useCallback((): void => {
     openFolder(project.id)
@@ -276,6 +289,14 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                   <span className="line-clamp-1 min-w-0">{project.errorMessage}</span>
                 </p>
               )}
+              {actionError && (
+                <p role="alert" className="mt-2 flex items-start gap-2 text-sm text-danger">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {actionError}
+                  </span>
+                </p>
+              )}
             </div>
 
             {/* Right: Action Buttons */}
@@ -384,8 +405,9 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                 <TooltipContent>Open Folder</TooltipContent>
               </Tooltip>
 
-              {/* Only show log button when containers are active */}
+              {/* Show the log button when containers are active, or to explain an error */}
               {(project.status === 'ready' ||
+                project.status === 'error' ||
                 project.status === 'starting' ||
                 project.status === 'waiting' ||
                 project.status === 'installing' ||
@@ -430,8 +452,10 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
       <Dialog open={logsDialogOpen} onOpenChange={setLogsDialogOpen}>
         <DialogContent className="max-w-3xl w-[90vw] h-[85vh] flex flex-col p-0">
           <DialogHeader className="px-6 pt-6 pb-4 flex-shrink-0">
-            <DialogTitle>Docker Logs - {project.name}</DialogTitle>
-            <DialogDescription>Container logs for debugging and troubleshooting</DialogDescription>
+            <DialogTitle>Logs - {project.name}</DialogTitle>
+            <DialogDescription>
+              The log of the last start, then the container logs, for troubleshooting
+            </DialogDescription>
           </DialogHeader>
           <div className="flex-1 min-h-0 px-6 pb-4 overflow-hidden flex flex-col">
             {logsLoading ? (
