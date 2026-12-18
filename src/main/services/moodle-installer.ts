@@ -38,6 +38,9 @@ export const FINALISE_SITE_PHP = [
   'echo "unset settings: " . (int) any_new_admin_settings(admin_get_root(true, true)) . PHP_EOL;'
 ].join(' ')
 
+const INSTALL_CHECK_ATTEMPTS = 3
+const INSTALL_CHECK_RETRY_DELAY_MS = 2000
+
 export class MoodleInstaller {
   /**
    * Create initial config.php file from template
@@ -321,90 +324,98 @@ export class MoodleInstaller {
 
   /**
    * Check if Moodle is installed by checking if database tables exist
-   * This must be called AFTER containers are up and running
+   * This must be called AFTER containers are up and running.
+   *
+   * Resolves true when mdl_config exists and false when the query works but finds
+   * no table. Throws when the query keeps failing, because the caller reinstalls on
+   * false and the install drops the database.
    */
   async isInstalled(projectPath: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      // Check if mdl_config table exists in the database
-      fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
-        .then((composeContent) => {
-          const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
-          const dbPassword = passwordMatch ? passwordMatch[1] : 'moodle'
+    const composeContent = await fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf-8')
+    const passwordMatch = composeContent.match(/MYSQL_PASSWORD[=:]\s*['"]?([^'"\s]+)['"]?/)
+    const dbPassword = passwordMatch ? passwordMatch[1] : 'moodle'
 
-          // IMPORTANT: We execute mysql INSIDE the db container (docker compose exec db mysql),
-          // so we use 'localhost' because MySQL is running in the same container.
-          // This is different from Moodle's config.php which uses 'db' (service name) because
-          // Moodle runs in a different container and connects via Docker network.
-          // Using localhost is more reliable cross-platform (especially on Windows).
-          // Use SHOW TABLES instead of SELECT to avoid errors when table doesn't exist
-          // This query returns empty result set instead of error if table doesn't exist
-          const args = [
-            'compose',
-            'exec',
-            '-T',
-            '-e',
-            `MYSQL_PWD=${dbPassword}`,
-            'db',
-            'mysql',
-            '-h',
-            'localhost', // MySQL is in the same container, so use localhost
-            '-u',
-            'moodle',
-            'moodle',
-            '-e',
-            "SHOW TABLES LIKE 'mdl_config';"
-          ]
+    let lastError: Error | undefined
+    for (let attempt = 1; attempt <= INSTALL_CHECK_ATTEMPTS; attempt++) {
+      try {
+        return await this.queryInstalled(projectPath, dbPassword)
+      } catch (err) {
+        lastError = err as Error
+        log.warn(
+          `isInstalled check failed (attempt ${attempt}/${INSTALL_CHECK_ATTEMPTS}): ${lastError.message}`
+        )
+        if (attempt < INSTALL_CHECK_ATTEMPTS) {
+          await new Promise((resolve) => setTimeout(resolve, INSTALL_CHECK_RETRY_DELAY_MS))
+        }
+      }
+    }
+    throw new Error(
+      `Could not check whether Moodle is installed, so the start stopped to protect the database: ${lastError?.message}`
+    )
+  }
 
-          const proc = spawn('docker', args, {
-            cwd: projectPath,
-            windowsHide: true,
-            env: { ...process.env, MYSQL_PWD: dbPassword } // Also set in env for cross-platform compatibility
-          })
+  /**
+   * Run SHOW TABLES for mdl_config once. Rejects when the query does not run.
+   */
+  private queryInstalled(projectPath: string, dbPassword: string): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      // IMPORTANT: We execute mysql INSIDE the db container (docker compose exec db mysql),
+      // so we use 'localhost' because MySQL is running in the same container.
+      // This is different from Moodle's config.php which uses 'db' (service name) because
+      // Moodle runs in a different container and connects via Docker network.
+      // Using localhost is more reliable cross-platform (especially on Windows).
+      // Use SHOW TABLES instead of SELECT to avoid errors when table doesn't exist
+      // This query returns empty result set instead of error if table doesn't exist
+      const args = [
+        'compose',
+        'exec',
+        '-T',
+        '-e',
+        `MYSQL_PWD=${dbPassword}`,
+        'db',
+        'mysql',
+        '-h',
+        'localhost', // MySQL is in the same container, so use localhost
+        '-u',
+        'moodle',
+        'moodle',
+        '-e',
+        "SHOW TABLES LIKE 'mdl_config';"
+      ]
 
-          let output = ''
-          let errorOutput = ''
+      const proc = spawn('docker', args, {
+        cwd: projectPath,
+        windowsHide: true,
+        env: { ...process.env, MYSQL_PWD: dbPassword } // Also set in env for cross-platform compatibility
+      })
 
-          proc.stdout?.on('data', (data) => {
-            output += data.toString()
-          })
+      let output = ''
+      let errorOutput = ''
 
-          proc.stderr?.on('data', (data) => {
-            errorOutput += data.toString()
-          })
+      proc.stdout?.on('data', (data) => {
+        output += data.toString()
+      })
 
-          proc.on('close', (code) => {
-            // SHOW TABLES returns empty result if table doesn't exist (no error)
-            // If query succeeds and output contains 'mdl_config', table exists (installed)
-            if (code === 0) {
-              // Check if the output contains the table name (table exists)
-              // SHOW TABLES output format: "Tables_in_moodle (mdl_config)" or just "mdl_config"
-              const hasTable = output.includes('mdl_config') && output.trim().length > 0
-              if (hasTable) {
-                log.debug('Moodle is already installed (mdl_config table exists)')
-                resolve(true)
-              } else {
-                log.debug('Moodle not installed yet (mdl_config table does not exist)')
-                resolve(false)
-              }
-            } else {
-              // Query failed - log for debugging but assume not installed
-              log.debug(
-                `isInstalled check failed: code=${code}, output=${output}, error=${errorOutput}`
-              )
-              resolve(false)
-            }
-          })
+      proc.stderr?.on('data', (data) => {
+        errorOutput += data.toString()
+      })
 
-          proc.on('error', (err) => {
-            log.debug(`isInstalled command error: ${err.message}`)
-            // If command fails, assume not installed
-            resolve(false)
-          })
-        })
-        .catch((err) => {
-          log.error(`Failed to read docker-compose.yml: ${err.message}`)
+      proc.on('close', (code) => {
+        if (code !== 0) {
+          reject(new Error(`mysql exited with code ${code}: ${errorOutput.trim()}`))
+          return
+        }
+        // SHOW TABLES returns an empty result (no error) when the table does not exist
+        if (output.includes('mdl_config')) {
+          log.debug('Moodle is already installed (mdl_config table exists)')
+          resolve(true)
+        } else {
+          log.debug('Moodle not installed yet (mdl_config table does not exist)')
           resolve(false)
-        })
+        }
+      })
+
+      proc.on('error', reject)
     })
   }
 

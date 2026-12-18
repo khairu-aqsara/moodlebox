@@ -1,5 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
-import { FINALISE_SITE_PHP } from './moodle-installer'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { EventEmitter } from 'events'
+import { spawn } from 'child_process'
+import { promises as fs } from 'fs'
+import { FINALISE_SITE_PHP, MoodleInstaller } from './moodle-installer'
+
+vi.mock('child_process', () => ({ spawn: vi.fn() }))
+vi.mock('fs', () => ({ promises: { readFile: vi.fn() } }))
 
 vi.mock('electron-log', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
@@ -30,5 +36,84 @@ describe('FINALISE_SITE_PHP', () => {
     expect(FINALISE_SITE_PHP.indexOf('purge_all_caches();')).toBeGreaterThan(
       FINALISE_SITE_PHP.indexOf('write_setting')
     )
+  })
+})
+
+type FakeResult = { code: number; stdout?: string } | { error: Error }
+
+function fakeProcess(result: FakeResult): EventEmitter {
+  const proc = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter()
+  })
+  setImmediate(() => {
+    if ('error' in result) {
+      proc.emit('error', result.error)
+      return
+    }
+    if (result.stdout) proc.stdout.emit('data', Buffer.from(result.stdout))
+    proc.emit('close', result.code)
+  })
+  return proc
+}
+
+describe('MoodleInstaller.isInstalled', () => {
+  const spawnMock = vi.mocked(spawn)
+
+  function queueResults(...results: FakeResult[]): void {
+    for (const result of results) {
+      spawnMock.mockImplementationOnce(() => fakeProcess(result) as never)
+    }
+  }
+
+  beforeEach(() => {
+    // Skip the retry delay.
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn()
+      return 0
+    }) as never)
+    spawnMock.mockReset()
+    vi.mocked(fs.readFile).mockResolvedValue('MYSQL_PASSWORD: secret\n' as never)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('returns true when the query finds mdl_config', async () => {
+    queueResults({ code: 0, stdout: 'Tables_in_moodle (mdl_config)\nmdl_config\n' })
+
+    await expect(new MoodleInstaller().isInstalled('/site')).resolves.toBe(true)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns false when the query works and finds no table', async () => {
+    queueResults({ code: 0, stdout: '' })
+
+    await expect(new MoodleInstaller().isInstalled('/site')).resolves.toBe(false)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed query and uses the first answer that works', async () => {
+    queueResults({ code: 1 }, { code: 0, stdout: 'mdl_config\n' })
+
+    await expect(new MoodleInstaller().isInstalled('/site')).resolves.toBe(true)
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('throws instead of returning false when every query fails', async () => {
+    queueResults({ code: 1 }, { error: new Error('spawn docker ENOENT') }, { code: 2 })
+
+    await expect(new MoodleInstaller().isInstalled('/site')).rejects.toThrow(
+      /Could not check whether Moodle is installed/
+    )
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('throws when docker-compose.yml cannot be read', async () => {
+    vi.mocked(fs.readFile).mockRejectedValueOnce(new Error('ENOENT'))
+
+    await expect(new MoodleInstaller().isInstalled('/site')).rejects.toThrow('ENOENT')
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 })
