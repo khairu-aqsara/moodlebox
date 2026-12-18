@@ -2,6 +2,29 @@ import { MoodleVersion, Project } from '../types'
 import { randomBytes } from 'crypto'
 import { CRON_READY_MARKER } from '../constants'
 
+/**
+ * Host address for every published port. phpMyAdmin logs in as root without a
+ * password prompt, so the ports must not be reachable from other machines.
+ */
+export const HOST_BIND_ADDRESS = '127.0.0.1'
+
+/**
+ * Bind each published port without a host address (`- "8080:80"`) to
+ * HOST_BIND_ADDRESS. Ports that already name a host address stay as they are.
+ * Returns the new content and the old port mappings that changed.
+ */
+export function bindPortsToLocalhost(content: string): { content: string; changed: string[] } {
+  const changed: string[] = []
+  const updated = content.replace(
+    /^(\s*-\s*)"(\d+:\d+)"[ \t]*$/gm,
+    (_line, prefix: string, mapping: string) => {
+      changed.push(mapping)
+      return `${prefix}"${HOST_BIND_ADDRESS}:${mapping}"`
+    }
+  )
+  return { content: updated, changed }
+}
+
 export class ComposeGenerator {
   generate(project: Project, version: MoodleVersion): string {
     const password = this.generatePassword()
@@ -15,7 +38,7 @@ export class ComposeGenerator {
     image: ${moodleImage}
     command: /bin/bash -c "a2enmod rewrite headers && docker-php-entrypoint apache2-foreground"
     ports:
-      - "${project.port}:80"
+      - "${HOST_BIND_ADDRESS}:${project.port}:80"
     volumes:
       - ./moodlecode:/var/www/html
       - ./moodledata:/var/www/moodledata
@@ -77,7 +100,7 @@ export class ComposeGenerator {
       --max_connections=200
       --skip-name-resolve
     ports:
-      - "${project.dbPort || 3306}:3306"
+      - "${HOST_BIND_ADDRESS}:${project.dbPort || 3306}:3306"
     environment:
       - MYSQL_ROOT_PASSWORD=${password}
       - MYSQL_DATABASE=moodle
@@ -96,7 +119,7 @@ export class ComposeGenerator {
   phpmyadmin:
     image: phpmyadmin:5
     ports:
-      - "${project.phpMyAdminPort}:80"
+      - "${HOST_BIND_ADDRESS}:${project.phpMyAdminPort}:80"
     environment:
       - PMA_HOST=db
       - PMA_USER=root
