@@ -1,5 +1,5 @@
 import { Project, ProgressInfo, MoodleVersion } from '../types'
-import { cloneMoodle, isCodePresent, overallClonePercent } from './git-service'
+import { cloneMoodle, isCodePresent, overallClonePercent, resolveLatestTag } from './git-service'
 import { MoodleInstaller } from './moodle-installer'
 import { DockerService } from './docker-service'
 import fetch from 'node-fetch'
@@ -8,70 +8,6 @@ import { getAssetPath } from '../utils/asset-path'
 import { HTTP_WAIT, CRON_READY_MARKER } from '../constants'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-
-/**
- * Query GitHub tags API and return the latest stable tag for a given major.minor version.
- * e.g. "5.2" → "v5.2.1" (or whatever the current latest patch is)
- *
- * Paginates up to 5 pages (500 tags) scanning for stable tags matching vMAJOR.MINOR.PATCH.
- * "Stable" means the suffix after the prefix is a pure integer (no rc/beta/alpha qualifiers).
- * Returns the tag name with the highest patch number found across all scanned pages.
- */
-export async function resolveLatestTag(majorMinor: string): Promise<string> {
-  const [major, minor] = majorMinor.split('.')
-  const prefix = `v${major}.${minor}.`
-  let bestTag: string | null = null
-  let bestPatch = -1
-
-  for (let page = 1; page <= 5; page++) {
-    const controller = new AbortController()
-    let timeoutId: NodeJS.Timeout | null = setTimeout(() => controller.abort(), 10000)
-
-    try {
-      const response = await fetch(
-        `https://api.github.com/repos/moodle/moodle/tags?per_page=100&page=${page}`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'MoodleDocks/1.0' }
-        } as Parameters<typeof fetch>[1]
-      )
-
-      clearTimeout(timeoutId)
-      timeoutId = null
-
-      if (!response.ok) {
-        throw new Error(`GitHub API responded with ${response.status}`)
-      }
-
-      const tags = (await response.json()) as Array<{ name: string }>
-
-      for (const tag of tags) {
-        if (tag.name.startsWith(prefix)) {
-          const suffix = tag.name.slice(prefix.length)
-          // Only stable releases — suffix must be a plain integer (no rc/beta/alpha)
-          if (/^\d+$/.test(suffix)) {
-            const patch = parseInt(suffix, 10)
-            if (patch > bestPatch) {
-              bestPatch = patch
-              bestTag = tag.name
-            }
-          }
-        }
-      }
-
-      if (tags.length < 100) break // Last page
-    } catch (err) {
-      if (timeoutId) clearTimeout(timeoutId)
-      throw err
-    }
-  }
-
-  if (!bestTag) {
-    throw new Error(`No stable release found for Moodle ${majorMinor} on GitHub`)
-  }
-
-  return bestTag
-}
 
 /**
  * Report one start step. The short phase becomes the label in the project row,
@@ -154,10 +90,10 @@ export class LifecycleManager {
         `Resolving latest Moodle ${version.version} release...`
       )
       onLog?.(`🔍 Resolving latest Moodle ${version.version} release from GitHub...`)
-      const tag = await resolveLatestTag(version.version)
+      // Git runs in the site's Moodle container, so this also pulls that image if it's missing.
+      const tag = await resolveLatestTag(project.path, version.version)
       onLog?.(`✓ Resolved: ${tag}`)
 
-      // Git runs in the site's Moodle container, so this also pulls that image if it's missing.
       reportStep(onStatusUpdate, 'provisioning', 'download', 'Downloading Moodle source code...')
       onLog?.(`📥 Cloning Moodle ${tag} with git (inside the Moodle container)...`)
 

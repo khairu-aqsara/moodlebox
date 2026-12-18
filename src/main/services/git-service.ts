@@ -53,6 +53,51 @@ export function cloneArgs(tag: string): string[] {
   ]
 }
 
+/** Lists the remote tags of one major.minor branch, without the peeled ^{} lines. */
+export function lsRemoteTagsArgs(majorMinor: string): string[] {
+  return ['ls-remote', '--tags', '--refs', MOODLE_REPO, `v${majorMinor}.*`]
+}
+
+/**
+ * Picks the highest stable vMAJOR.MINOR.PATCH tag from `git ls-remote --tags` output.
+ * Stable means the patch is a plain integer, so rc, beta and alpha tags never match.
+ */
+export function latestStableTag(lsRemoteOutput: string, majorMinor: string): string | undefined {
+  const prefix = `refs/tags/v${majorMinor}.`
+  let best: string | undefined
+  let bestPatch = -1
+  for (const line of lsRemoteOutput.split(/\r?\n/)) {
+    const ref = line.split('\t')[1]?.trim()
+    if (!ref?.startsWith(prefix)) continue
+    const suffix = ref.slice(prefix.length)
+    if (!/^\d+$/.test(suffix)) continue
+    const patch = Number(suffix)
+    if (patch > bestPatch) {
+      bestPatch = patch
+      best = ref.slice('refs/tags/'.length)
+    }
+  }
+  return best
+}
+
+/**
+ * Finds the latest stable release tag for a major.minor version, e.g. "5.2" gives "v5.2.6".
+ * It uses `git ls-remote` in the site's container, so the GitHub API rate limit does not apply.
+ */
+export async function resolveLatestTag(
+  projectPath: string,
+  majorMinor: string,
+  run: GitRunner = runGitInContainer
+): Promise<string> {
+  let output = ''
+  await run(projectPath, lsRemoteTagsArgs(majorMinor), (chunk) => {
+    output += chunk
+  })
+  const tag = latestStableTag(output, majorMinor)
+  if (!tag) throw new Error(`No stable release found for Moodle ${majorMinor} on GitHub`)
+  return tag
+}
+
 const PROGRESS_LINE =
   /^([A-Za-z ]+):\s+(\d{1,3})%\s+\([^)]*\)(?:,\s*([^,]*?\|[^,]*?))?(?:,\s*done\.)?$/
 
