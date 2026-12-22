@@ -1,0 +1,155 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { Project } from '../types'
+import { ProjectCard } from './ProjectCard'
+
+const project: Project = {
+  id: 'p1',
+  name: 'demo',
+  moodleVersion: '5.3',
+  port: 8080,
+  phpMyAdminPort: 8081,
+  status: 'stopped',
+  path: '/sites/demo',
+  createdAt: '2026-12-01T00:00:00.000Z'
+}
+
+const getInstalledRelease = vi.fn()
+const checkForUpdate = vi.fn(() => new Promise(() => {}))
+
+const show = async (changes: Partial<Project> = {}): Promise<void> => {
+  // act waits for the installed release, which the card reads when it appears
+  await act(async () => {
+    render(<ProjectCard project={{ ...project, ...changes }} />)
+  })
+}
+
+/** The card's buttons from left to right, with the greyed-out ones marked. */
+const buttons = (): string[] =>
+  screen
+    .getAllByRole<HTMLButtonElement>('button')
+    .filter((button) => !['Site address and login', 'Error details'].includes(label(button)))
+    .map((button) => label(button) + (button.disabled ? ' (off)' : ''))
+
+const label = (button: HTMLElement): string =>
+  button.getAttribute('aria-label') ?? button.textContent ?? ''
+
+beforeEach(() => {
+  getInstalledRelease.mockResolvedValue({ release: '5.3.1', buildDate: '2026-11-12' })
+  vi.stubGlobal('api', {
+    projects: { getInstalledRelease, checkForUpdate, cancelUpdateCheck: vi.fn() }
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+describe('ProjectCard buttons', () => {
+  it.each<[Project['status'], string[]]>([
+    [
+      'ready',
+      [
+        'Open Moodle',
+        'Open phpMyAdmin',
+        'View Logs',
+        'Open Folder',
+        'Stop project demo',
+        'Check for updates',
+        'Delete Project'
+      ]
+    ],
+    ['stopped', ['Open Folder', 'Start project demo', 'Check for updates', 'Delete Project']],
+    [
+      'error',
+      [
+        'View Logs',
+        'Open Folder',
+        'Stop Project',
+        'Retry',
+        'Check for updates (off)',
+        'Delete Project'
+      ]
+    ],
+    [
+      'stopping',
+      [
+        'View Logs',
+        'Open Folder',
+        'Stopping… (off)',
+        'Check for updates (off)',
+        'Delete Project (off)'
+      ]
+    ],
+    [
+      'deleting',
+      ['Open Folder (off)', 'Deleting… (off)', 'Check for updates (off)', 'Delete Project (off)']
+    ]
+  ])('shows the right buttons in order when %s', async (status, expected) => {
+    await show({ status })
+    expect(buttons()).toEqual(expected)
+  })
+
+  it.each<Project['status']>(['provisioning', 'installing', 'starting', 'waiting'])(
+    'keeps the same row while %s',
+    async (status) => {
+      await show({ status })
+      expect(buttons()).toEqual([
+        'View Logs',
+        'Open Folder',
+        'Processing… (off)',
+        'Check for updates (off)',
+        'Delete Project'
+      ])
+    }
+  )
+
+  it('turns Check for updates off until the site has Moodle code', async () => {
+    getInstalledRelease.mockResolvedValue(undefined)
+    await show()
+    expect(buttons()).toContain('Check for updates (off)')
+  })
+
+  it('opens the update dialog and runs a new check each time', async () => {
+    await show()
+    expect(checkForUpdate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByLabelText('Check for updates'))
+    expect(screen.getByRole('dialog').textContent).toContain('Checking for the latest Moodle 5.3')
+    fireEvent.click(screen.getByText('Close', { selector: 'button' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Check for updates'))
+    expect(checkForUpdate).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ProjectCard name', () => {
+  const hoverName = async (scrollWidth: number): Promise<void> => {
+    await show()
+    const heading = screen.getByRole('heading', { name: 'demo' })
+    // The test page has no layout, so set the widths the browser would report.
+    Object.defineProperty(heading, 'scrollWidth', { value: scrollWidth })
+    Object.defineProperty(heading, 'clientWidth', { value: 200 })
+    vi.useFakeTimers()
+    try {
+      fireEvent.pointerMove(heading, { pointerType: 'mouse' })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('shows the full name on hover when it is cut off', async () => {
+    await hoverName(400)
+    expect(screen.getByRole('tooltip').textContent).toBe('demo')
+  })
+
+  it('shows nothing on hover when the name fits', async () => {
+    await hoverName(200)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})

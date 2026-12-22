@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useMemo, useEffect } from 'react'
+import { memo, useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { Project } from '../types'
 import {
   AlertTriangle,
@@ -82,6 +82,8 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const nameRef = useRef<HTMLHeadingElement>(null)
+  const [nameTooltipOpen, setNameTooltipOpen] = useState(false)
   const [logs, setLogs] = useState<string>('')
   const [logsLoading, setLogsLoading] = useState(false)
   // A failed start, stop or delete request. Failures inside the start itself arrive
@@ -203,9 +205,28 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
             {/* Left: Project Info */}
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h3 className="min-w-0 truncate font-display text-xl font-semibold leading-tight tracking-display">
-                  {project.name}
-                </h3>
+                {/* The full name shows only when the heading cuts it off */}
+                <Tooltip
+                  open={nameTooltipOpen}
+                  onOpenChange={(open) => {
+                    const heading = nameRef.current
+                    setNameTooltipOpen(
+                      open && !!heading && heading.scrollWidth > heading.clientWidth
+                    )
+                  }}
+                >
+                  <TooltipTrigger asChild>
+                    <h3
+                      ref={nameRef}
+                      className="min-w-0 truncate font-display text-xl font-semibold leading-tight tracking-display"
+                    >
+                      {project.name}
+                    </h3>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-sm [overflow-wrap:anywhere]">
+                    {project.name}
+                  </TooltipContent>
+                </Tooltip>
                 <span className="text-sm text-muted-foreground">
                   Moodle <span className="font-mono">{versionText}</span>
                 </span>
@@ -313,24 +334,15 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
               )}
             </div>
 
-            {/* Right: Action Buttons */}
+            {/* Right: buttons that open or show something, then buttons that change the site.
+                The second group keeps its width in every status, so the rows line up. */}
             <div className="flex shrink-0 items-center gap-2">
-              {project.status === 'stopped' ? (
-                <Button
-                  onClick={handleStart}
-                  variant="outline"
-                  aria-label={`Start project ${project.name}`}
-                >
-                  <Play aria-hidden="true" />
-                  Start
-                </Button>
-              ) : project.status === 'ready' ? (
+              {project.status === 'ready' && (
                 <>
                   <Button onClick={handleOpenBrowser} variant="outline">
                     <ExternalLink aria-hidden="true" />
                     Open Moodle
                   </Button>
-
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -344,97 +356,11 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                     </TooltipTrigger>
                     <TooltipContent>Open phpMyAdmin</TooltipContent>
                   </Tooltip>
-
-                  {stopButton}
                 </>
-              ) : project.status === 'error' ? (
-                <>
-                  <Button onClick={handleStart} variant="outline">
-                    <RefreshCw aria-hidden="true" />
-                    Retry
-                  </Button>
-                  {/* The containers can still be running after a failed start or stop */}
-                  {stopButton}
-                </>
-              ) : project.status === 'stopping' || project.status === 'deleting' ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      disabled
-                      size="icon"
-                      variant="outline"
-                      aria-busy="true"
-                      aria-label={project.status === 'stopping' ? 'Stopping…' : 'Deleting…'}
-                    >
-                      <RefreshCw
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {project.status === 'stopping' ? 'Stopping…' : 'Deleting…'}
-                  </TooltipContent>
-                </Tooltip>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      disabled
-                      size="icon"
-                      variant="outline"
-                      aria-busy="true"
-                      aria-label="Processing…"
-                    >
-                      <RefreshCw
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Processing…</TooltipContent>
-                </Tooltip>
-              )}
-
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    onClick={handleOpenFolder}
-                    size="icon"
-                    variant="outline"
-                    disabled={project.status === 'deleting'}
-                    aria-label="Open Folder"
-                  >
-                    <FolderOpen aria-hidden="true" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Open Folder</TooltipContent>
-              </Tooltip>
-
-              {installedRelease && (project.status === 'ready' || project.status === 'stopped') && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      onClick={() => setUpdateDialogOpen(true)}
-                      size="icon"
-                      variant="outline"
-                      aria-label="Check for updates"
-                    >
-                      <CircleArrowUp aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Check for updates</TooltipContent>
-                </Tooltip>
               )}
 
               {/* Show the log button when containers are active, or to explain an error */}
-              {(project.status === 'ready' ||
-                project.status === 'error' ||
-                project.status === 'starting' ||
-                project.status === 'waiting' ||
-                project.status === 'installing' ||
-                project.status === 'provisioning' ||
-                project.status === 'stopping') && (
+              {project.status !== 'stopped' && project.status !== 'deleting' && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
@@ -453,11 +379,94 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
+                    onClick={handleOpenFolder}
+                    size="icon"
+                    variant="outline"
+                    aria-label="Open Folder"
+                    disabled={project.status === 'deleting'}
+                  >
+                    <FolderOpen aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Open Folder</TooltipContent>
+              </Tooltip>
+
+              <div className="mx-1 h-6 w-px bg-rule" aria-hidden="true" />
+
+              {project.status === 'stopped' ? (
+                <Button
+                  onClick={handleStart}
+                  variant="outline"
+                  className="w-28"
+                  aria-label={`Start project ${project.name}`}
+                >
+                  <Play aria-hidden="true" />
+                  Start
+                </Button>
+              ) : project.status === 'ready' ? (
+                <Button
+                  onClick={handleStop}
+                  variant="outline"
+                  className="w-28"
+                  aria-label={`Stop project ${project.name}`}
+                >
+                  <Square aria-hidden="true" />
+                  Stop
+                </Button>
+              ) : project.status === 'error' ? (
+                <>
+                  {/* The containers can still be running after a failed start or stop */}
+                  {stopButton}
+                  <Button onClick={handleStart} variant="outline" className="w-28">
+                    <RefreshCw aria-hidden="true" />
+                    Retry
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  disabled
+                  variant="outline"
+                  className="w-28"
+                  aria-busy="true"
+                  aria-label={
+                    project.status === 'stopping' || project.status === 'deleting'
+                      ? `${statusConfig.text}…`
+                      : 'Processing…'
+                  }
+                >
+                  <RefreshCw
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                </Button>
+              )}
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    onClick={() => setUpdateDialogOpen(true)}
+                    size="icon"
+                    variant="outline"
+                    aria-label="Check for updates"
+                    disabled={
+                      !installedRelease ||
+                      (project.status !== 'ready' && project.status !== 'stopped')
+                    }
+                  >
+                    <CircleArrowUp aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Check for updates</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
                     onClick={() => setDeleteDialogOpen(true)}
                     size="icon"
                     variant="outline"
-                    disabled={project.status === 'deleting' || project.status === 'stopping'}
                     aria-label="Delete Project"
+                    disabled={project.status === 'deleting' || project.status === 'stopping'}
                     className="hover:text-danger"
                   >
                     <Trash2 aria-hidden="true" />
