@@ -48,6 +48,11 @@ export interface Project {
   statusDetail?: string
 }
 
+export type UpdateCheck =
+  | { status: 'available' | 'current'; installed: string; latest: string; branch: string }
+  | { status: 'no-docker' | 'unreachable' }
+  | { status: 'failed'; message: string }
+
 export interface ProgressInfo {
   phase: string
   percentage?: number

@@ -1,4 +1,5 @@
 import { spawn } from 'child_process'
+import { randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import log from 'electron-log'
@@ -9,7 +10,8 @@ export const MOODLE_REPO = 'https://github.com/moodle/moodle.git'
 export type GitRunner = (
   projectPath: string,
   gitArgs: string[],
-  onOutput?: (chunk: string) => void
+  onOutput?: (chunk: string) => void,
+  signal?: AbortSignal
 ) => Promise<void>
 
 export interface GitProgress {
@@ -24,7 +26,11 @@ export interface GitProgress {
  * The container's default folder is the site's code. Git starts in / instead, because a
  * .git/config changed by code in the site could make git run other commands.
  */
-export function gitInContainerArgs(projectPath: string, gitArgs: string[]): string[] {
+export function gitInContainerArgs(
+  projectPath: string,
+  gitArgs: string[],
+  containerName: string
+): string[] {
   return [
     'compose',
     'run',
@@ -33,6 +39,8 @@ export function gitInContainerArgs(projectPath: string, gitArgs: string[]): stri
     '-T',
     '--entrypoint',
     'git',
+    '--name',
+    containerName,
     '-v',
     `${projectPath}:/project`,
     '--workdir',
@@ -136,13 +144,14 @@ export function gitErrorMessage(command: string, code: number | null, output: st
   return `git ${command} stopped before it finished (exit ${code}).${retry}`
 }
 
-export const runGitInContainer: GitRunner = (projectPath, gitArgs, onOutput) =>
+export const runGitInContainer: GitRunner = (projectPath, gitArgs, onOutput, signal) =>
   new Promise((resolve, reject) => {
-    const proc = spawn('docker', gitInContainerArgs(projectPath, gitArgs), {
-      cwd: projectPath,
-      windowsHide: true,
-      env: process.env
-    })
+    const name = `moodledocks-git-${randomUUID()}`
+    const options = { cwd: projectPath, windowsHide: true, env: process.env }
+    const proc = spawn('docker', gitInContainerArgs(projectPath, gitArgs, name), options)
+    const stop = (): void => void proc.kill()
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
     let tail = ''
     const collect = (data: Buffer): void => {
       const text = data.toString()
@@ -153,8 +162,14 @@ export const runGitInContainer: GitRunner = (projectPath, gitArgs, onOutput) =>
     proc.stderr.on('data', collect)
     proc.on('error', reject)
     proc.on('close', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error(gitErrorMessage(gitArgs[0], code, tail)))
+      signal?.removeEventListener('abort', stop)
+      if (code === 0) return resolve()
+      const fail = (): void => reject(new Error(gitErrorMessage(gitArgs[0], code, tail)))
+      if (!signal?.aborted) return fail()
+      // Compose exits without stopping the container, so remove it before reporting back.
+      const remove = spawn('docker', ['rm', '--force', name], options)
+      remove.on('error', fail)
+      remove.on('close', fail)
     })
   })
 

@@ -73,7 +73,9 @@ const api = {
     checkDocker: () => ipcRenderer.invoke('projects:checkDocker'),
     syncStates: () => ipcRenderer.invoke('projects:syncStates'),
     getLogs: (id: string) => ipcRenderer.invoke('projects:getLogs', id),
-    getInstalledRelease: (id: string) => ipcRenderer.invoke('projects:getInstalledRelease', id)
+    getInstalledRelease: (id: string) => ipcRenderer.invoke('projects:getInstalledRelease', id),
+    checkForUpdate: (id: string) => ipcRenderer.invoke('projects:checkForUpdate', id),
+    cancelUpdateCheck: (id: string) => ipcRenderer.invoke('projects:cancelUpdateCheck', id)
   },
   app: {
     getLogPath: () => ipcRenderer.invoke('app:getLogPath'),

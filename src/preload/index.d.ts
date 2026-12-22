@@ -21,6 +21,8 @@ declare global {
         getInstalledRelease: (
           id: string
         ) => Promise<{ release: string; buildDate: string } | undefined>
+        checkForUpdate: (id: string) => Promise<UpdateCheck>
+        cancelUpdateCheck: (id: string) => Promise<void>
       }
       app: {
         getLogPath: () => Promise<string>
@@ -64,6 +66,11 @@ export interface Project {
   progress?: ProgressInfo
   statusDetail?: string
 }
+
+export type UpdateCheck =
+  | { status: 'available' | 'current'; installed: string; latest: string; branch: string }
+  | { status: 'no-docker' | 'unreachable' }
+  | { status: 'failed'; message: string }
 
 export interface ProgressInfo {
   phase: string

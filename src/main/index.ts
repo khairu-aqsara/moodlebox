@@ -5,6 +5,7 @@ import icon from '../../build/icon.png?asset'
 import { ProjectService } from './services/project-service'
 import { SettingsService } from './services/settings-service'
 import { readInstalledRelease } from './services/installed-release'
+import { cancelUpdateCheck, checkForUpdate } from './services/update-check'
 import log from 'electron-log'
 import { verifyAssets } from './utils/asset-path'
 import {
@@ -189,6 +190,9 @@ function setupIPCHandlers(): void {
   // Delete project
   ipcMain.handle('projects:delete', async (_, id: unknown) => {
     const validatedId = validateProjectId(id)
+    // A check still running could recreate the folder after it is deleted.
+    const project = projectService.getProject(validatedId)
+    if (project) await cancelUpdateCheck(project.path)
     await projectService.deleteProject(validatedId)
   })
 
@@ -236,6 +240,20 @@ function setupIPCHandlers(): void {
   ipcMain.handle('projects:getInstalledRelease', async (_, id: unknown) => {
     const project = projectService.getProject(validateProjectId(id))
     return project ? await readInstalledRelease(project.path) : undefined
+  })
+
+  // Latest point release for the project's Moodle version (read-only)
+  ipcMain.handle('projects:checkForUpdate', async (_, id: unknown) => {
+    const project = projectService.getProject(validateProjectId(id))
+    if (!project) {
+      throw new Error('Project not found')
+    }
+    return await checkForUpdate(project.path, () => projectService.checkDocker())
+  })
+
+  ipcMain.handle('projects:cancelUpdateCheck', async (_, id: unknown) => {
+    const project = projectService.getProject(validateProjectId(id))
+    if (project) await cancelUpdateCheck(project.path)
   })
 
   // Get project logs

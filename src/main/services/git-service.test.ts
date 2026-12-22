@@ -22,15 +22,21 @@ vi.mock('electron-log', () => ({
 }))
 
 describe('gitInContainerArgs', () => {
+  it('names the container, so a stopped command can remove it', () => {
+    const args = gitInContainerArgs('/sites/demo', ['ls-remote'], 'git-1')
+    expect(args[args.indexOf('--name') + 1]).toBe('git-1')
+    expect(args.indexOf('--name')).toBeLessThan(args.indexOf('moodle'))
+  })
+
   it("starts outside the site's code, so git never reads the .git/config there", () => {
-    const args = gitInContainerArgs('/sites/demo', ['ls-remote'])
+    const args = gitInContainerArgs('/sites/demo', ['ls-remote'], 'git-1')
     const workdir = args.indexOf('--workdir')
     expect(args[workdir + 1]).toBe('/')
     expect(workdir).toBeLessThan(args.indexOf('moodle'))
   })
 
   it("runs git in the site's moodle service, never on the host", () => {
-    const args = gitInContainerArgs('/sites/demo', ['status'])
+    const args = gitInContainerArgs('/sites/demo', ['status'], 'git-1')
     expect(args.slice(0, 6)).toEqual(['compose', 'run', '--rm', '--no-deps', '-T', '--entrypoint'])
     expect(args[6]).toBe('git')
     expect(args).toContain('moodle')
@@ -38,12 +44,12 @@ describe('gitInContainerArgs', () => {
   })
 
   it('mounts the project folder at /project', () => {
-    const args = gitInContainerArgs('/sites/demo', ['status'])
+    const args = gitInContainerArgs('/sites/demo', ['status'], 'git-1')
     expect(args[args.indexOf('-v') + 1]).toBe('/sites/demo:/project')
   })
 
   it('trusts the code folder whoever owns it (files written as root on Linux)', () => {
-    const args = gitInContainerArgs('/sites/demo', ['status'])
+    const args = gitInContainerArgs('/sites/demo', ['status'], 'git-1')
     const service = args.indexOf('moodle')
     expect(args.slice(service + 1, service + 3)).toEqual(['-c', 'safe.directory=*'])
   })

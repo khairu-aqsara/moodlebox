@@ -2,6 +2,7 @@ import { memo, useState, useCallback, useMemo, useEffect } from 'react'
 import { Project } from '../types'
 import {
   AlertTriangle,
+  CircleArrowUp,
   Play,
   Square,
   Trash2,
@@ -13,6 +14,7 @@ import {
   Info
 } from 'lucide-react'
 import { useProjectStore } from '../store/project-store'
+import { UpdateDialog } from './UpdateDialog'
 import { Button } from './ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from './ui/tooltip'
 import {
@@ -79,6 +81,7 @@ function formatBuildDate(buildDate: string): string {
 const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element => {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [logs, setLogs] = useState<string>('')
   const [logsLoading, setLogsLoading] = useState(false)
   // A failed start, stop or delete request. Failures inside the start itself arrive
@@ -408,6 +411,22 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                 <TooltipContent>Open Folder</TooltipContent>
               </Tooltip>
 
+              {installedRelease && (project.status === 'ready' || project.status === 'stopped') && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      onClick={() => setUpdateDialogOpen(true)}
+                      size="icon"
+                      variant="outline"
+                      aria-label="Check for updates"
+                    >
+                      <CircleArrowUp aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Check for updates</TooltipContent>
+                </Tooltip>
+              )}
+
               {/* Show the log button when containers are active, or to explain an error */}
               {(project.status === 'ready' ||
                 project.status === 'error' ||
@@ -450,6 +469,14 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
           </div>
         </div>
       </TooltipProvider>
+
+      {updateDialogOpen && (
+        <UpdateDialog
+          project={project}
+          installedRelease={installedRelease?.release}
+          onClose={() => setUpdateDialogOpen(false)}
+        />
+      )}
 
       {/* Logs Dialog */}
       <Dialog open={logsDialogOpen} onOpenChange={setLogsDialogOpen}>
