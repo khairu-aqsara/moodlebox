@@ -22,6 +22,13 @@ vi.mock('electron-log', () => ({
 }))
 
 describe('gitInContainerArgs', () => {
+  it("starts outside the site's code, so git never reads the .git/config there", () => {
+    const args = gitInContainerArgs('/sites/demo', ['ls-remote'])
+    const workdir = args.indexOf('--workdir')
+    expect(args[workdir + 1]).toBe('/')
+    expect(workdir).toBeLessThan(args.indexOf('moodle'))
+  })
+
   it("runs git in the site's moodle service, never on the host", () => {
     const args = gitInContainerArgs('/sites/demo', ['status'])
     expect(args.slice(0, 6)).toEqual(['compose', 'run', '--rm', '--no-deps', '-T', '--entrypoint'])

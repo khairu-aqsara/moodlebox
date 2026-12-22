@@ -21,6 +21,8 @@ export interface GitProgress {
 /**
  * Git runs inside the site's own moodle service (moodlehq/moodle-php-apache ships git), so
  * the user's computer needs nothing but Docker. The project folder is mounted at /project.
+ * The container's default folder is the site's code. Git starts in / instead, because a
+ * .git/config changed by code in the site could make git run other commands.
  */
 export function gitInContainerArgs(projectPath: string, gitArgs: string[]): string[] {
   return [
@@ -33,6 +35,8 @@ export function gitInContainerArgs(projectPath: string, gitArgs: string[]): stri
     'git',
     '-v',
     `${projectPath}:/project`,
+    '--workdir',
+    '/',
     'moodle',
     '-c',
     'safe.directory=*',
