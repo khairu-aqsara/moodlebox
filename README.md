@@ -81,7 +81,7 @@ Click a title to show or hide its screenshot.
 | **5.1** |       |
 | **4.5** | LTS   |
 
-MoodleDocks installs the latest patch release of the version you choose (for example 5.2.4) when the project is first started. Existing projects are not upgraded automatically.
+MoodleDocks installs the latest patch release of the version you choose (for example 5.2.4) when the project is first started. Existing projects stay on their release until you update them. See [Updating a Site](#updating-a-site).
 
 Versions that are no longer supported by Moodle (such as 5.0) can't be selected for new projects, but existing projects on those versions still start.
 
@@ -270,6 +270,72 @@ npm run build:unpack # Unpacked directory (faster for testing)
 - **Open Moodle**: Launches Moodle site in browser
 - **Open phpMyAdmin**: Launches database management tool
 - **Open Folder**: Opens project directory in file explorer
+- **View Logs**: Shows the log of the last start or update
+- **Check for updates** (↑): Looks for a newer point release of the site's Moodle version and installs it if you choose to
+
+### Updating a Site
+
+MoodleDocks can update a site to the latest point release of its Moodle version, for example from 5.3.1 to 5.3.2. Upgrading a site to a newer version, such as from 5.2 to 5.3, is planned for a later release of MoodleDocks.
+
+#### Before You Start
+
+- Make sure Docker Desktop is running and you are connected to the internet.
+- Check that you have enough free disk space for a copy of the site's data. The dialog shows the size.
+- Check that your add-ons support the new release. MoodleDocks keeps your add-ons but does not update them.
+
+#### Steps
+
+1. Select **Check for updates** (↑) on the project card. The site can be running or stopped.
+2. Read the result. If there is a newer release, the dialog shows it with the size of the snapshot.
+3. Select **Update to 5.3.2** (the button shows the release you will get).
+4. Wait while the project card shows the progress. The site is unavailable during this time. Keep MoodleDocks open until the update is finished.
+5. When the status shows **Running**, select **Open Moodle**. The project card shows the new release. A site that was stopped is also running after the update.
+
+#### What Happens During an Update
+
+| Step on the card     | What MoodleDocks does                                                            |
+| -------------------- | -------------------------------------------------------------------------------- |
+| **Preparing update** | Checks the site's files and downloads the new release. The site stays available. |
+| **Saving snapshot**  | Stops the site and saves a copy of its database, uploaded files and settings.    |
+| **Updating code**    | Replaces the Moodle core files with the new release.                             |
+| **Upgrading Moodle** | Runs Moodle's own upgrade and clears the caches.                                 |
+| **Restoring site**   | Only if the update fails: puts the old release and the snapshot back.            |
+
+Your courses, users, uploaded files, `config.php` and add-ons are kept.
+
+Sites created with older versions of MoodleDocks were installed from a ZIP file. The first update also switches their code to git. Your files stay as they are.
+
+#### The Snapshot
+
+The snapshot is in the `.snapshot` folder inside the project folder. MoodleDocks keeps one snapshot for each site and replaces it at the next update. The snapshot is there to undo a failed update, so keep your own backup of anything important.
+
+When the updated site works, you can delete the `.snapshot` folder to free up disk space. Keep it while the project card shows an error, because **Retry** needs it.
+
+#### If an Update Does Not Finish
+
+- **The update failed and the site was restored**: The site is back on its old release with all its data. Select **View Logs** to see the cause, which is often an add-on that does not support the new release.
+- **The update was interrupted**: MoodleDocks or the computer was closed during the update. Select **Retry** to restore the site, then update again. If the site is only stopped and shows no error, the update had not changed it yet: start it and update again.
+- **The site could not be restored**: Select **View Logs** to see the cause, for example a full disk. Solve the problem, then select **Retry**. The snapshot is kept.
+
+#### If an Update Cannot Start
+
+- **Moodle core files have been edited**: The dialog lists the files. Save a copy of any changes you want to keep, then put the original files back. Open a terminal in the project folder (the one with `docker-compose.yml`) and run this command, with the site's current release and the file's name:
+
+  ```bash
+  docker compose run --rm --no-deps --entrypoint git --workdir / moodle -C /var/www/html -c "safe.directory=*" restore --source=v5.3.1 --staged --worktree lib/example.php
+  ```
+
+- **The git repository has files that are not part of Moodle**: You added files, such as an add-on, to the site's git repository. An update would remove them. Open a terminal in the project folder and run this command, with the add-on's folder, to take it out of git. Its files stay in the site.
+
+  ```bash
+  docker compose run --rm --no-deps --entrypoint git --workdir / moodle -C /var/www/html -c "safe.directory=*" rm -r --cached public/local/example
+  ```
+
+  These commands run git inside the site's container. Git runs commands from a repository's settings, and an add-on can change those settings, so avoid running git on your own computer in the `moodlecode` folder.
+
+- **Files have the same names as new files in Moodle**: The dialog lists the files. Move or delete them, then update again.
+- **The site is on a weekly build**: MoodleDocks can only update sites on a point release. A weekly build has a plus sign in its release, such as 5.1.1+.
+- **GitHub could not be reached**: Check your internet connection and try again.
 
 ### Project States
 
@@ -281,6 +347,7 @@ npm run build:unpack # Unpacked directory (faster for testing)
 | **Starting**     | Containers booting up                   | Wait     |
 | **Waiting**      | Waiting for the database and web server | Wait     |
 | **Stopping**     | Containers shutting down                | Wait     |
+| **Updating**     | Updating to a new point release         | Wait     |
 | **Stopped**      | Containers halted                       | Start it |
 | **Error**        | Something went wrong                    | Check it |
 
