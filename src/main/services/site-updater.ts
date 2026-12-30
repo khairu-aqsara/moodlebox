@@ -31,6 +31,8 @@ export interface UpdateRequest {
 export interface UpdateSteps {
   checkFolders: () => Promise<void>
   isGitSite: () => Promise<boolean>
+  /** Stops commands that a closed app left behind */
+  stopHelpers: () => Promise<void>
   clearGitLock: () => Promise<void>
   switchToGit: (tag: string) => Promise<void>
   ensureTag: (tag: string) => Promise<void>
@@ -46,6 +48,7 @@ export interface UpdateSteps {
   prepareVersion: () => Promise<void>
   changeVersion: () => Promise<void>
   createSnapshot: (meta: SnapshotMeta) => Promise<void>
+  restoreSettings: () => Promise<void>
   restoreSnapshot: () => Promise<void>
   snapshotCommit: () => Promise<string>
   stop: () => Promise<void>
@@ -105,7 +108,13 @@ export async function updateSite(
       () => true,
       () => false
     )
-    if (!installed) throw new Error('Start this site once, then update it.')
+    if (!installed) {
+      throw new Error(
+        request.wasRunning
+          ? 'Stop this site and start it again, then update it.'
+          : 'Start this site once, then update it.'
+      )
+    }
     await steps.checkFolders()
     await steps.clearGitLock()
     if (await steps.isGitSite()) {
@@ -217,6 +226,9 @@ export async function restoreInterrupted(
     request.onStep('restore', 'Restoring the site...')
     request.onLog('⏪ Restoring the site from its snapshot...')
     await steps.stop()
+    await steps.stopHelpers()
+    // Git runs in the site's container, which needs these files.
+    await steps.restoreSettings()
     await steps.clearGitLock()
     // A checkout that was cut off leaves new files that git doesn't know about. Finishing it
     // first lets git remove them. Files of the user can't be in the way: that was checked.

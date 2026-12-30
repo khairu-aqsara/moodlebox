@@ -172,6 +172,17 @@ describe('checkForUpdate', () => {
       ])
     })
 
+    it('marks a site that still has the Docker settings of an old MoodleDocks', async () => {
+      await install('4.5.17')
+      const file = join(projectPath, 'docker-compose.yml')
+      await fs.writeFile(file, 'services:')
+      const check = (): Promise<unknown> =>
+        checkForUpdate(projectPath, dockerUp, resolve, site, newer)
+      expect(await check()).toHaveProperty('upgrades.updatesDocker', true)
+      await fs.writeFile(file, '- ./config/apache.conf:/etc/apache2/x.conf')
+      expect(await check()).not.toHaveProperty('upgrades.updatesDocker')
+    })
+
     it('leaves out a version that has no release yet', async () => {
       await install('4.5.17')
       const early = async (): Promise<Record<string, string>> => ({

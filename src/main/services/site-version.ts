@@ -1,7 +1,9 @@
 import { spawn } from 'child_process'
 import { promises as fs } from 'fs'
-import { join } from 'path'
+import { basename, dirname, join } from 'path'
 import type { MoodleVersion } from '../types'
+import { ComposeGenerator } from './compose-generator'
+import { convertCompose, isOldSite } from './old-site'
 
 /** Compares versions by their numbers, so 5.10 comes after 5.9. */
 export function compareVersions(a: string, b: string): number {
@@ -86,21 +88,52 @@ interface SiteFile {
   content: string
 }
 
+/** The files that give a site from MoodleDocks 1.2.6 or earlier the current Docker settings. */
+async function convertedFiles(
+  path: string,
+  compose: SiteFile,
+  version: MoodleVersion
+): Promise<SiteFile[]> {
+  // First, because its message says what to do with a mounted add-on.
+  if (version.webroot) refuseMounts(compose.content, version.webroot)
+  const content = convertCompose(compose.content)
+  const port = Number(/"[\d.]+:(\d+):80"/.exec(content)?.[1])
+  const files = Object.entries(new ComposeGenerator().generateConfigFiles(version, port)).map(
+    ([name, text]) => ({ path: join(path, 'config', name), content: text })
+  )
+  for (const file of files) {
+    const exists = await fs.lstat(file.path).then(
+      () => true,
+      (error) => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      }
+    )
+    if (exists) {
+      const name = `config/${basename(file.path)}`
+      throw new Error(`The upgrade needs to create ${name}, but this site already has it. Move it.`)
+    }
+  }
+  // The compose file needs the others, so it comes last.
+  return [...files, { path: compose.path, content }]
+}
+
 async function changedFiles(
   path: string,
   version: MoodleVersion
 ): Promise<{ files: SiteFile[]; images: string[] }> {
   const compose = join(path, 'docker-compose.yml')
   const { content, images } = changeImages(await fs.readFile(compose, 'utf8'), version)
+  if (isOldSite(content)) {
+    const files = await convertedFiles(path, { path: compose, content }, version)
+    return { files, images: [...images, 'phpmyadmin:5'] }
+  }
   const files = [{ path: compose, content }]
   if (version.webroot) {
     const apache = join(path, 'config', 'apache.conf')
     const current = await fs.readFile(apache, 'utf8').catch((error) => {
       if (error.code !== 'ENOENT') throw error
-      throw new Error(
-        'This site was created with an old version of MoodleDocks and has no config/apache.conf, ' +
-          'which newer versions of Moodle need. Create a new site for the newer version.'
-      )
+      throw new Error("This site's config/apache.conf is missing, so it can't be upgraded.")
     })
     const changed = changeWebroot(current, version.webroot)
     if (changed !== current) refuseMounts(content, version.webroot)
@@ -126,7 +159,11 @@ export async function prepareVersion(
 /** Each file is replaced in one step: Docker needs a whole compose file to restore the site. */
 export async function changeVersion(path: string, version: MoodleVersion): Promise<void> {
   for (const file of (await changedFiles(path, version)).files) {
-    const { mode } = await fs.stat(file.path)
+    await fs.mkdir(dirname(file.path), { recursive: true })
+    const mode = await fs.stat(file.path).then(
+      (stats) => stats.mode,
+      () => undefined
+    )
     try {
       await fs.writeFile(`${file.path}.partial`, file.content, { mode })
       await fs.rename(`${file.path}.partial`, file.path)

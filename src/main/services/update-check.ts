@@ -1,7 +1,10 @@
+import { promises as fs } from 'fs'
+import { join } from 'path'
 import log from 'electron-log'
 import { readInstalledRelease } from './installed-release'
 import { resolveLatestTags, runGitInContainer, runSiteGit } from './git-service'
 import { addOnFolders, isGitSite } from './git-update'
+import { isOldSite } from './old-site'
 import { runProjectShell, snapshotSize } from './snapshot'
 
 /** What the user should know before starting the update. */
@@ -15,6 +18,8 @@ interface SiteDetails {
 
 /** The newer versions for a site on the highest point release of its own version. */
 export interface Upgrades extends SiteDetails {
+  /** For a site from MoodleDocks 1.2.6 or earlier */
+  updatesDocker?: boolean
   versions: { version: string; release: string; lts: boolean }[]
 }
 
@@ -75,6 +80,9 @@ type SiteReader = (
 
 /** The versions that a site on this branch and release can be upgraded to, in order. */
 type NewerVersions = (branch: string, installed: string) => { version: string; lts: boolean }[]
+
+const usesOldSetup = (projectPath: string): Promise<boolean> =>
+  fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf8').then(isOldSite, () => false)
 
 const DETAILS_TIMEOUT_MS = 20_000
 
@@ -195,7 +203,8 @@ async function runCheck(
           release: compareReleases(version, tags[version]).latest,
           lts
         })),
-        ...(await readSite(projectPath, signal, true))
+        ...(await readSite(projectPath, signal, true)),
+        ...((await usesOldSetup(projectPath)) && { updatesDocker: true })
       }
       cancelled.throwIfAborted()
       return { ...current, upgrades }

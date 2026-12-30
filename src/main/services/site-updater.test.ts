@@ -57,6 +57,8 @@ describe('updateSite', () => {
       prepareVersion: record('prepareVersion'),
       changeVersion: record('changeVersion'),
       startDatabase: record('startDatabase'),
+      stopHelpers: record('stopHelpers'),
+      restoreSettings: record('restoreSettings'),
       leftoverFiles: record('leftoverFiles', [] as string[]),
       checkFolders: record('checkFolders'),
       alignWithTag: record('alignWithTag'),
@@ -244,11 +246,26 @@ describe('updateSite', () => {
     })
   })
 
+  it('puts the Docker settings back before git runs, because git runs in the container', async () => {
+    failAt('upgrade')
+    await updateSite(request, steps)
+    const back = calls.indexOf('restoreSettings')
+    // First the scripts that a closed app left behind, which use the same files
+    expect(calls.slice(back - 2, back)).toEqual(['stop', 'stopHelpers'])
+    expect(back).toBeLessThan(calls.lastIndexOf('clearGitLock'))
+    expect(back).toBeLessThan(calls.indexOf('checkOut oldcommit true'))
+  })
+
   it('leaves a site alone that never finished its installation', async () => {
     await fs.rm(marker())
-    expect(await updateSite(request, steps)).toMatchObject({
+    expect(await updateSite({ ...request, wasRunning: false }, steps)).toMatchObject({
       status: 'not-started',
       message: 'Start this site once, then update it.'
+    })
+    // It can still be running from an older MoodleDocks, which didn't write the marker
+    expect(await updateSite({ ...request, wasRunning: true }, steps)).toMatchObject({
+      status: 'not-started',
+      message: 'Stop this site and start it again, then update it.'
     })
     expect(calls).toEqual([])
   })
@@ -322,6 +339,8 @@ describe('updateSite', () => {
       const failed = calls.indexOf(`${step} FAILS`)
       expect(calls.slice(failed + 1)).toEqual([
         'stop',
+        'stopHelpers',
+        'restoreSettings',
         'clearGitLock',
         'checkOut v5.3.2 true',
         'snapshotCommit',
@@ -346,6 +365,8 @@ describe('updateSite', () => {
     await restoreInterrupted(request, steps)
     expect(calls).toEqual([
       'stop',
+      'stopHelpers',
+      'restoreSettings',
       'clearGitLock',
       'checkOut v5.3.2 true',
       'snapshotCommit',

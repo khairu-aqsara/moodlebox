@@ -66,6 +66,18 @@
       },
       "router": true,
       "composer": false
+    },
+    {
+      "version": "4.4",
+      "changelog": "https://moodledev.io/general/releases/4.4",
+      "type": "stable",
+      "requirements": {
+        "php": "8.1",
+        "mysql": "8.0",
+        "postgres": "13"
+      },
+      "composer": false,
+      "hidden": true
     }
   ]
 }

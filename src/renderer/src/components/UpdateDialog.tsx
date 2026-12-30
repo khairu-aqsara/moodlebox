@@ -177,12 +177,14 @@ export function UpdateDialog({
                 ))}
               </fieldset>
               <p className="text-sm text-ink">{snapshotText('upgrade', upgrades.snapshotBytes)}</p>
-              {check?.status === 'current' && check.branch.startsWith('4.') && (
-                <p className="text-sm text-ink">
-                  Moodle 5.0 removed the Chat and Survey activities. The upgrade deletes these
-                  activities and their data from your courses.
-                </p>
-              )}
+              {check?.status === 'current' &&
+                check.branch.startsWith('4.') &&
+                !target?.version.startsWith('4.') && (
+                  <p className="text-sm text-ink">
+                    Moodle 5.0 removed the Chat and Survey activities. The upgrade deletes these
+                    activities and their data from your courses.
+                  </p>
+                )}
               {upgrades.addOns === undefined && (
                 <p className="text-sm text-ink">
                   If you installed add-ons, check that they support the new version. They can stop
@@ -198,6 +200,12 @@ export function UpdateDialog({
                 </>
               )}
             </>
+          )}
+          {upgrades?.updatesDocker && (
+            <p className="text-sm text-ink">
+              This site was created with an older version of MoodleDocks. The upgrade also updates
+              its Docker settings.
+            </p>
           )}
           {switchesToGit && (
             <p className="text-sm text-ink">

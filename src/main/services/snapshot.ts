@@ -163,38 +163,61 @@ export async function readSnapshot(projectPath: string): Promise<SnapshotMeta | 
   }
 }
 
+const RESTORE_SETTINGS = [
+  `${COPY} ${SNAPSHOT}/${COMPOSE_FILE} ${COMPOSE_FILE}.partial`,
+  `mv -f ${COMPOSE_FILE}.partial ${COMPOSE_FILE}`,
+  `rm -rf ${CONFIG}.partial`,
+  `if [ -e ${SNAPSHOT}/${CONFIG} ]; then`,
+  `  ${COPY} ${SNAPSHOT}/${CONFIG} ${CONFIG}.partial`,
+  `  mkdir -p ${CONFIG}`,
+  `  for item in ${CONFIG}.partial/* ${CONFIG}.partial/.[!.]*; do`,
+  '    if [ ! -e "$item" ] && [ ! -L "$item" ]; then continue; fi',
+  `    old="${CONFIG}/\${item##*/}"`,
+  // mv can't replace a folder (Docker makes one for a missing file) or a link to the same file,
+  // and can't put a folder in place of a file.
+  '    if [ -d "$item" ] || [ -d "$old" ] || [ -L "$old" ]; then rm -rf "$old"; fi',
+  `    mv -f "$item" ${CONFIG}/`,
+  '  done',
+  `  rm -rf ${CONFIG}.partial`,
+  'fi',
+  // An upgrade adds these files to a site from MoodleDocks 1.2.6 or earlier.
+  `if ! grep -q 'config/apache\\.conf' ${COMPOSE_FILE}; then`,
+  '  for item in apache.conf php.ini mysql.cnf; do',
+  `    saved="${SNAPSHOT}/${CONFIG}/$item"`,
+  `    [ -e "$saved" ] || [ -L "$saved" ] || rm -rf "${CONFIG}/$item"`,
+  '  done',
+  `  rmdir ${CONFIG} 2>/dev/null || true`,
+  'fi'
+].join('\n')
+
+async function restore(projectPath: string, script: string, run: ShellRunner): Promise<void> {
+  if (!(await readSnapshot(projectPath))) throw new Error(`No snapshot found in ${projectPath}`)
+  await run(projectPath, `set -e\n${script}`)
+}
+
 /**
- * Puts the snapshot's data back; the site must be stopped. The snapshot stays as it is, so a
- * restore that is cut off can simply run again. The damaged data goes first, so the restore
- * needs no extra disk space. The compose file and the config files are each replaced in one
- * step, because Docker needs them to stop the site and to run git when the restore runs again.
+ * Puts only the compose file and the config files back. Docker needs them to run git, so this
+ * comes before the code is restored. Each file is replaced in one step, so a restore that is
+ * cut off can run again.
  */
-export async function restoreSnapshot(
+export const restoreSettings = (
   projectPath: string,
   run: ShellRunner = runProjectShell
-): Promise<void> {
-  if (!(await readSnapshot(projectPath))) throw new Error(`No snapshot found in ${projectPath}`)
-  await run(
-    projectPath,
-    [
-      'set -e',
-      `${COPY} ${SNAPSHOT}/${COMPOSE_FILE} ${COMPOSE_FILE}.partial`,
-      `mv -f ${COMPOSE_FILE}.partial ${COMPOSE_FILE}`,
-      `rm -rf ${CONFIG}.partial`,
-      `if [ -e ${SNAPSHOT}/${CONFIG} ]; then`,
-      `  ${COPY} ${SNAPSHOT}/${CONFIG} ${CONFIG}.partial`,
-      `  mkdir -p ${CONFIG}`,
-      `  for item in ${CONFIG}.partial/* ${CONFIG}.partial/.[!.]*; do`,
-      '    if [ ! -e "$item" ] && [ ! -L "$item" ]; then continue; fi',
-      `    if [ -d "$item" ]; then rm -rf "${CONFIG}/\${item##*/}"; fi`,
-      `    mv -f "$item" ${CONFIG}/`,
-      '  done',
-      `  rm -rf ${CONFIG}.partial`,
-      'fi',
-      'mkdir -p moodlecode',
-      ...FOLDERS.map((item) => `rm -rf ${item}\n${copyIfExists(`${SNAPSHOT}/${item}`, item)}`)
-    ].join('\n')
+): Promise<void> => restore(projectPath, RESTORE_SETTINGS, run)
+
+/**
+ * Puts the settings and the data of the snapshot back; the site must be stopped. The snapshot
+ * stays as it is, so a restore that is cut off can simply run again. The damaged data goes
+ * first, so the restore needs no extra disk space.
+ */
+export const restoreSnapshot = (
+  projectPath: string,
+  run: ShellRunner = runProjectShell
+): Promise<void> => {
+  const folders = FOLDERS.map(
+    (item) => `rm -rf ${item}\n${copyIfExists(`${SNAPSHOT}/${item}`, item)}`
   )
+  return restore(projectPath, [RESTORE_SETTINGS, 'mkdir -p moodlecode', ...folders].join('\n'), run)
 }
 
 /** The size of the data that a snapshot of this site holds, in bytes. */

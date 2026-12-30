@@ -8,7 +8,13 @@ import { MoodleInstaller, UPDATE_IDLE_TIMEOUT_MS } from './moodle-installer'
 import { stopHelpers } from './site-helpers'
 import type { UpdateSteps } from './site-updater'
 import { changeVersion, prepareVersion } from './site-version'
-import { checkFolders, createSnapshot, readSnapshot, restoreSnapshot } from './snapshot'
+import {
+  checkFolders,
+  createSnapshot,
+  readSnapshot,
+  restoreSettings,
+  restoreSnapshot
+} from './snapshot'
 
 // Only a download prints progress. The other commands can read all of Moodle's files silently,
 // which takes long on a slow disk.
@@ -70,6 +76,7 @@ export function createUpdateSteps(
   return {
     checkFolders: () => checkFolders(path),
     isGitSite: () => git.isGitSite(path, run),
+    stopHelpers: () => stopHelpers(path),
     clearGitLock: async () => {
       await stopHelpers(path)
       await git.clearGitLock(path)
@@ -88,6 +95,7 @@ export function createUpdateSteps(
     prepareVersion: async () => version && prepareVersion(path, version, onLog),
     changeVersion: async () => version && changeVersion(path, version),
     createSnapshot: (meta) => createSnapshot(path, meta),
+    restoreSettings: () => restoreSettings(path),
     restoreSnapshot: () => restoreSnapshot(path),
     snapshotCommit: async () => {
       const snapshot = await readSnapshot(path)

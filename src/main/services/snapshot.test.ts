@@ -8,6 +8,7 @@ import {
   createSnapshot,
   readSnapshot,
   checkFolders,
+  restoreSettings,
   restoreSnapshot,
   runProjectShell,
   shellCommand,
@@ -129,13 +130,32 @@ describe('site snapshots', () => {
     await write('config/certs/own.pem', 'own 2')
     await restoreSnapshot(path, async (cwd, script) => {
       // Git runs in a container that needs these files, and a cut-off restore needs git again.
-      expect(script).not.toMatch(/rm -rf config$/m)
+      expect(script.split('elif')[0]).not.toMatch(/rm -rf config$/m)
       expect(script.indexOf('config.partial')).toBeLessThan(script.indexOf('rm -rf moodledata'))
       return run(cwd, script)
     })
     expect(await read('config/apache.conf')).toBe('apache 1')
     expect(await read('config/certs/own.pem')).toBe('own 1')
     await missing('config.partial')
+  })
+
+  it('puts a folder back where a file has its name now', async () => {
+    await createSnapshot(path, meta, run)
+    await fs.rm(join(path, 'config', 'certs'), { recursive: true })
+    await write('config/certs', 'a file')
+    await restoreSettings(path, run)
+    expect(await read('config/certs/own.pem')).toBe('own 1')
+  })
+
+  it('can put back only the settings, before git needs them', async () => {
+    await createSnapshot(path, meta, run)
+    await write('docker-compose.yml', 'compose 2')
+    await write('config/apache.conf', 'apache 2')
+    await write('mysql_data/ibdata1', 'upgraded')
+    await restoreSettings(path, run)
+    expect(await read('docker-compose.yml')).toBe('compose 1')
+    expect(await read('config/apache.conf')).toBe('apache 1')
+    expect(await read('mysql_data/ibdata1')).toBe('upgraded')
   })
 
   it('saves and restores an old site, which has no config folder', async () => {
@@ -145,6 +165,66 @@ describe('site snapshots', () => {
     await restoreSnapshot(path, run)
     expect(await read('mysql_data/ibdata1')).toBe('database 1')
     await missing('config')
+  })
+
+  it('removes config files that a failed upgrade added to an old site', async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await createSnapshot(path, meta, run)
+    await write('config/apache.conf', 'new')
+    await restoreSnapshot(path, run)
+    await missing('config')
+  })
+
+  it("keeps the user's own files in a config folder that a failed upgrade added", async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await createSnapshot(path, meta, run)
+    await write('config/apache.conf', 'new')
+    await write('config/mine.txt', 'mine')
+    await restoreSnapshot(path, run)
+    expect(await fs.readdir(join(path, 'config'))).toEqual(['mine.txt'])
+  })
+
+  it('removes the added files when the old site had its own config folder', async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await write('config/notes.txt', 'mine')
+    await write('config/php.ini', 'mine')
+    await createSnapshot(path, meta, run)
+    await write('config/apache.conf', 'new')
+    await restoreSnapshot(path, run)
+    expect((await fs.readdir(join(path, 'config'))).sort()).toEqual(['notes.txt', 'php.ini'])
+  })
+
+  it("keeps the user's own link in the config folder of an old site", async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await write('shared/php.ini', 'mine')
+    await fs.mkdir(join(path, 'config'))
+    await fs.symlink('../shared/php.ini', join(path, 'config', 'php.ini'))
+    await createSnapshot(path, meta, run)
+    await restoreSnapshot(path, run)
+    expect(await read('config/php.ini')).toBe('mine')
+  })
+
+  it.each([true, false])(
+    'replaces folders that Docker made for missing config files (config in snapshot: %s)',
+    async (saved) => {
+      if (!saved) await fs.rm(join(path, 'config'), { recursive: true })
+      await createSnapshot(path, meta, run)
+      await fs.rm(join(path, 'config'), { recursive: true, force: true })
+      await fs.mkdir(join(path, 'config', 'apache.conf'), { recursive: true })
+      await restoreSnapshot(path, run)
+      if (saved) expect(await read('config/apache.conf')).toBe('apache 1')
+      else await missing('config')
+      expect(await read('mysql_data/ibdata1')).toBe('database 1')
+    }
+  )
+
+  it('keeps config files that the restored compose file uses', async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await write('docker-compose.yml', '- ./config/apache.conf:/etc/apache2/x.conf')
+    await createSnapshot(path, meta, run)
+    await write('config/apache.conf', 'needed')
+    await restoreSnapshot(path, run)
+    expect(await read('config/apache.conf')).toBe('needed')
   })
 
   it('removes Composer files that the site did not have before', async () => {

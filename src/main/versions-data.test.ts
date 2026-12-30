@@ -29,9 +29,14 @@ describe('assets/versions.json', () => {
     expect(v50?.hidden).toBe(true)
   })
 
-  it('only hides 5.0, and leaves at least one version selectable', () => {
+  it('keeps every version that an earlier MoodleDocks offered', () => {
+    const versions = data.releases.map((r) => r.version)
+    expect(versions).toEqual(expect.arrayContaining(['5.3', '5.2', '5.1', '5.0', '4.5', '4.4']))
+  })
+
+  it('only hides 5.0 and 4.4, and leaves at least one version selectable', () => {
     const hidden = data.releases.filter((r) => r.hidden).map((r) => r.version)
-    expect(hidden).toEqual(['5.0'])
+    expect(hidden).toEqual(['5.0', '4.4'])
     expect(data.releases.filter((r) => !r.hidden).length).toBeGreaterThan(0)
   })
 

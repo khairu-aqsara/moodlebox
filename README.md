@@ -307,21 +307,22 @@ A site has to be on the latest point release of its version before it can move t
 
 You can go one version at a time or skip versions:
 
-| From    | To                    |
-| ------- | --------------------- |
-| **4.5** | 5.1, 5.2 or 5.3 (LTS) |
-| **5.0** | 5.1, 5.2 or 5.3 (LTS) |
-| **5.1** | 5.2 or 5.3 (LTS)      |
-| **5.2** | 5.3 (LTS)             |
+| From    | To                               |
+| ------- | -------------------------------- |
+| **4.4** | 4.5 (LTS), 5.1, 5.2 or 5.3 (LTS) |
+| **4.5** | 5.1, 5.2 or 5.3 (LTS)            |
+| **5.0** | 5.1, 5.2 or 5.3 (LTS)            |
+| **5.1** | 5.2 or 5.3 (LTS)                 |
+| **5.2** | 5.3 (LTS)                        |
 
 Skipping versions is safe: Moodle runs the upgrade steps of every version in between. A site can't go back to an older version after a successful upgrade.
 
-**Chat and Survey activities**: Moodle 5.0 removed these two activities. When you upgrade a site from 4.5, Moodle deletes all Chat and Survey activities in its courses, with their data. If you need them, keep the site on 4.5.
+**Chat and Survey activities**: Moodle 5.0 removed these two activities. When you upgrade a site from 4.4 or 4.5 to 5.1 or later, Moodle deletes all Chat and Survey activities in its courses, with their data. If you need them, keep the site on 4.5.
 
 MoodleDocks also makes these changes to the site when the new version needs them:
 
 - It sets the PHP and MySQL versions in `docker-compose.yml`. Your other changes to this file are kept.
-- Moodle 5.1 and later serve the site from a folder named `public`. Coming from 4.5 or 5.0, MoodleDocks changes `config/apache.conf` and moves your add-ons to the same place inside `public`, for example from `local/example` to `public/local/example`. Your own files next to `config.php` stay where they are.
+- Moodle 5.1 and later serve the site from a folder named `public`. Coming from an older version, MoodleDocks changes `config/apache.conf` and moves your add-ons to the same place inside `public`, for example from `local/example` to `public/local/example`. Your own files next to `config.php` stay where they are.
 
 #### What Happens During an Update or Upgrade
 
@@ -335,7 +336,12 @@ MoodleDocks also makes these changes to the site when the new version needs them
 
 Your courses, users, uploaded files, `config.php` and add-ons are kept, apart from activities that a newer version of Moodle no longer has (see above).
 
-Sites created with older versions of MoodleDocks were installed from a ZIP file. The first update also switches their code to git. Your files stay as they are.
+#### Sites Created with Older Versions of MoodleDocks
+
+You can update and upgrade these sites like any other site. Start the site once in the new MoodleDocks first. If it is still running from before, stop it and start it again. The dialog tells you when one of these applies:
+
+- **The site was installed from a ZIP file**: The first update or upgrade also switches its code to git. You don't need git on your computer, and your files stay as they are.
+- **The site was created with MoodleDocks 1.2.6 or earlier**: An upgrade to a newer version also replaces its `docker-compose.yml` and adds a `config` folder with the settings for Apache, PHP and MySQL. The site keeps its ports, database password and data. Moodle may then show the notice "Router not configured". The router works; to remove the notice, add `$CFG->routerconfigured = true;` to the site's `config.php`, above the `require_once` line.
 
 #### The Snapshot
 
@@ -367,9 +373,10 @@ When the updated site works, you can delete the `.snapshot` folder to free up di
 
 - **Files are in the way of the new release**: The dialog lists the files. They have the same names as new files in Moodle, or they are in the folder of an activity or block that the new version no longer has. Move or delete them, then update again. Names that start with a dot, such as `.DS_Store`, are hidden files.
 - **The site is on a weekly build**: MoodleDocks can only update sites on a point release. A weekly build has a plus sign in its release, such as 5.1.1+.
-- **Start this site once, then update it**: The site has not finished installing. Start it, wait until it is running, then try again.
+- **Start this site once, then update it**: The site has not finished installing, or it was not started yet in this version of MoodleDocks. Start it, wait until it is running, then try again. If it is running already, stop it first.
 - **A folder is a link to another folder**: The snapshot can't include files outside the project folder. Move the files into the project folder, then try again.
-- **The site has no `config/apache.conf`**: The site was created with MoodleDocks 1.2.6 or earlier. It can be updated to the latest point release, but not to a newer version. Create a new site for the newer version.
+- **`docker-compose.yml` has been edited**: This only matters for sites created with MoodleDocks 1.2.6 or earlier, when you upgrade them to a newer version. MoodleDocks replaces the file and doesn't want to lose your changes. Undo them, upgrade the site, then add them to the new file.
+- **The site already has a file in `config`**: This also only matters for those older sites. MoodleDocks needs to create `apache.conf`, `php.ini` and `mysql.cnf` in the `config` folder. Move your own file somewhere else, then upgrade.
 - **`docker-compose.yml` mounts a folder inside Moodle's code**: You added a volume, such as an add-on you are developing. MoodleDocks can't move it into `public`. Copy the folder into `moodlecode`, remove the volume from `docker-compose.yml`, then upgrade.
 - **The site uses its own PHP or MySQL image**: MoodleDocks can only upgrade sites to a newer version when they use the images it set up in `docker-compose.yml`.
 - **GitHub could not be reached**: Check your internet connection and try again.

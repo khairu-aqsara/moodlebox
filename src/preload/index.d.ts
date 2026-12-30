@@ -90,6 +90,7 @@ export type UpdateCheck =
         snapshotBytes?: number
         switchesToGit: boolean
         addOns?: string[]
+        updatesDocker?: boolean
       }
     }
   | { status: 'weekly'; installed: string }

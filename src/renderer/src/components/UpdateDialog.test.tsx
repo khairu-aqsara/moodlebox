@@ -246,6 +246,24 @@ describe('UpdateDialog', () => {
       ])
     })
 
+    it('says that the upgrade updates the Docker settings of an old site', async () => {
+      const text =
+        'This site was created with an older version of MoodleDocks. The upgrade also updates ' +
+        'its Docker settings.'
+      checkForUpdate.mockResolvedValueOnce(current)
+      open()
+      await choose()
+      expect(screen.queryByText(text)).toBeNull()
+      cleanup()
+      checkForUpdate.mockResolvedValue({
+        ...current,
+        upgrades: { ...current.upgrades, updatesDocker: true }
+      })
+      open()
+      await choose()
+      expect(screen.getByText(text)).toBeTruthy()
+    })
+
     const removal = /Chat and Survey/
     it('warns that Moodle 5.0 removed two activities', async () => {
       checkForUpdate.mockResolvedValue(current)
@@ -255,6 +273,24 @@ describe('UpdateDialog', () => {
         'Moodle 5.0 removed the Chat and Survey activities. The upgrade deletes these ' +
           'activities and their data from your courses.'
       )
+    })
+
+    it('does not warn about them for an upgrade to a version that still has them', async () => {
+      const versions = [
+        { version: '4.5', release: '4.5.17', lts: true },
+        ...current.upgrades.versions
+      ]
+      checkForUpdate.mockResolvedValue({
+        ...current,
+        installed: '4.4.12',
+        branch: '4.4',
+        upgrades: { ...current.upgrades, versions }
+      })
+      open()
+      const radios = await choose()
+      expect(screen.queryByText(removal)).toBeNull()
+      fireEvent.click(radios[1])
+      expect(screen.getByText(removal)).toBeTruthy()
     })
 
     it('does not warn about them on a site that is past Moodle 5.0', async () => {
