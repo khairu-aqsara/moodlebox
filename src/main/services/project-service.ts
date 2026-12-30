@@ -8,7 +8,7 @@ import Store from 'electron-store'
 import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
 import { join, sep, resolve, dirname } from 'path'
-import { PROJECT_SYNC, PORTS } from '../constants'
+import { MAIN_VERSION, PROJECT_SYNC, PORTS } from '../constants'
 import type { SnapshotInfo, UpdateResult } from '../types'
 import { stopHelpers } from './site-helpers'
 import {
@@ -21,10 +21,10 @@ import {
 } from './site-updater'
 import { readInstalledRelease } from './installed-release'
 import { prepareRestore, SiteDownError, takeSnapshot } from './site-snapshot'
-import { newerVersions } from './site-version'
+import { newerVersions, stableVersionsFrom } from './site-version'
 import { codeArchive, deleteSnapshot, readSnapshot, undoSnapshotCompose } from './snapshot'
 import { readSnapshotInfo } from './snapshot-info'
-import { checkForUpdate, type UpdateCheck } from './update-check'
+import { checkForUpdate, type DevelopmentOptions, type UpdateCheck } from './update-check'
 
 const interruptedMessage = (update: InterruptedUpdate): string =>
   `The ${update.restoring ? 'restore' : 'update'} was interrupted. Select Retry to restore the site to ${update.from}.`
@@ -127,7 +127,8 @@ export class ProjectService {
     return this.operationsInFlight.has(project.id)
   }
 
-  constructor() {
+  /** `showDevelopmentVersions` is the user's setting; a site that is on main works without it. */
+  constructor(private readonly showDevelopmentVersions: () => boolean = () => false) {
     const rawStore = new Store<ProjectStoreSchema>({
       defaults: {
         projects: []
@@ -1152,6 +1153,24 @@ export class ProjectService {
       lts: release.type === 'lts'
     }))
 
+  private developmentOptions(project: Project): DevelopmentOptions | undefined {
+    const releases = this.versionsData?.releases ?? []
+    const main = releases.find(({ version }) => version === MAIN_VERSION)
+    const installed = project.moodleVersion === MAIN_VERSION
+    if (!main?.branch || !(installed || this.showDevelopmentVersions())) return undefined
+    return {
+      version: main.version,
+      branch: main.branch,
+      upgradeFrom: main.upgradeFrom,
+      installed,
+      stableFrom: (branch) =>
+        stableVersionsFrom(releases, branch).map(({ version, type }) => ({
+          version,
+          lts: type === 'lts'
+        }))
+    }
+  }
+
   /** Looks for a newer point release, or for newer versions when there is none. */
   async checkForUpdate(id: string): Promise<UpdateCheck> {
     const project = this.getProject(id)
@@ -1161,7 +1180,8 @@ export class ProjectService {
       () => this.checkDocker(),
       undefined,
       undefined,
-      this.newerVersions
+      this.newerVersions,
+      this.developmentOptions(project)
     )
   }
 
@@ -1272,20 +1292,31 @@ export class ProjectService {
         undefined,
         // Only the dialog needs these.
         async () => ({ switchesToGit: false }),
-        this.newerVersions
+        this.newerVersions,
+        this.developmentOptions(project)
       )
       // A site goes to its latest point release first, and then to a version that is offered.
       const upgrade =
         target && check.status === 'current'
           ? check.upgrades?.versions.find((offered) => offered.version === target)
           : undefined
-      const to = upgrade
-        ? this.versionsData?.releases.find((release) => release.version === upgrade.version)
-        : undefined
+      // A new build of main can need other images, so it is handled as an upgrade.
+      const isNewBuild = !target && check.status === 'available' && !!check.commit
+      const newVersion = isNewBuild ? MAIN_VERSION : upgrade?.version
+      const to = this.versionsData?.releases.find((release) => release.version === newVersion)
       const isCurrent = check.status === 'current'
       if ((!isCurrent && check.status !== 'available') || (target ? !to : isCurrent)) {
-        this.showSettled(id, before, check)
-        return check
+        // For example when GitHub did not answer this time; the check alone would not say so.
+        const result: UpdateResult =
+          target && isCurrent
+            ? {
+                status: 'not-started',
+                installed: check.installed,
+                message: `Moodle ${target} is not available at the moment. Try again later.`
+              }
+            : check
+        this.showSettled(id, before, result)
+        return result
       }
 
       updateLog = await openStartLog(project.path)
@@ -1297,11 +1328,14 @@ export class ProjectService {
       // The code can be newer than the project says, when the user upgraded it by hand.
       const installed =
         this.versionsData?.releases.find((release) => release.version === check.branch) ?? version
+      const onMain = project.moodleVersion === MAIN_VERSION
       const outcome = await updateSite(
         {
           path: project.path,
           from: check.installed,
           to: newRelease,
+          fromBranch: onMain ? check.branch : undefined,
+          commit: isNewBuild ? check.commit : upgrade?.commit,
           composer: !!(to ?? installed).composer,
           newVersion: !!to,
           newLayout: !!to?.webroot && !installed.webroot,
@@ -1329,6 +1363,10 @@ export class ProjectService {
 
   /** After a restore, the site can be on another version than the one that is stored. */
   private async matchVersion(project: Project): Promise<void> {
+    if ((await readSnapshot(project.path))?.onMain) {
+      this.updateProject(project.id, { moodleVersion: MAIN_VERSION })
+      return
+    }
     const release = (await readInstalledRelease(project.path))?.release
     const branch = /^\d+\.\d+/.exec(release ?? '')?.[0]
     const known = this.versionsData?.releases.some(({ version }) => version === branch)
@@ -1401,8 +1439,13 @@ export class ProjectService {
   /** Saves a snapshot, which replaces the one the site has. */
   async takeSnapshot(id: string, sendLog?: (log: string) => void): Promise<void> {
     await this.snapshotAction(id, ['ready', 'stopped'], sendLog, async (project, onLog) => {
-      const release = (await readInstalledRelease(project.path))?.release
-      if (!release) throw new Error('The installed Moodle release could not be read.')
+      const installed = await readInstalledRelease(project.path)
+      if (!installed) throw new Error('The installed Moodle release could not be read.')
+      const onMain = project.moodleVersion === MAIN_VERSION
+      // Every build of main has the same release name.
+      const release = onMain
+        ? `${installed.release} (Build: ${installed.buildDate.replaceAll('-', '')})`
+        : installed.release
       const wasRunning = project.status === 'ready'
       const { path } = project
       const request = { path, release, wasRunning, onStep: this.showStep(id), onLog }

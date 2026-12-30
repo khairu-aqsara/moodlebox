@@ -1,6 +1,13 @@
 import { VersionsData, VersionsDataSchema } from '../types'
 import versionsData from '../../../../assets/versions.json'
 
+/** Moodle's development branch, which is also a version in versions.json */
+export const MAIN_VERSION = 'main'
+
+export const MAIN_NOTE =
+  "Main is Moodle's development version. It changes every week and can break. A site on main " +
+  'stays there until a later stable version is available.'
+
 class VersionManager {
   private data: VersionsData
 
@@ -22,8 +29,10 @@ class VersionManager {
   }
 
   /** Versions offered when creating a new project (excludes hidden ones) */
-  getSelectableVersions(): VersionsData['releases'] {
-    return this.data.releases.filter((r) => !r.hidden)
+  getSelectableVersions(withDevelopment: boolean): VersionsData['releases'] {
+    return this.data.releases.filter(
+      (r) => !r.hidden && (withDevelopment || r.type !== 'development')
+    )
   }
 
   getVersionByNumber(version: string): VersionsData['releases'][0] | undefined {

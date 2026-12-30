@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 export interface AppSettings {
   theme: 'light' | 'dark'
   workspaceFolder: string
+  showDevelopmentVersions?: boolean
 }
 
 export interface Project {

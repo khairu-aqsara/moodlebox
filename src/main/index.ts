@@ -87,8 +87,10 @@ if (process.platform === 'darwin' && app.isPackaged) {
 app.setPath('userData', join(app.getPath('appData'), app.isPackaged ? 'MoodleBox' : 'moodlebox'))
 
 // Initialize services
-const projectService = new ProjectService()
 const settingsService = new SettingsService()
+const projectService = new ProjectService(
+  () => settingsService.getSettings().showDevelopmentVersions === true
+)
 
 // Store reference to main window for proper restoration
 let mainWindow: BrowserWindow | null = null

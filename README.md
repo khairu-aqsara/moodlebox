@@ -85,6 +85,17 @@ MoodleDocks installs the latest patch release of the version you choose (for exa
 
 Versions that are no longer supported by Moodle (such as 5.0) can't be selected for new projects, but existing projects on those versions still start.
 
+### Development Version (main)
+
+You can also install Moodle's **main** branch, the code of the next major version, to see and test it before it is released. Select **Show development versions** in Settings, and **main** appears in the version list of a new project and in **Check for updates**.
+
+- Main changes every week and can break. Don't use it for a site that you want to keep.
+- The first start installs the newest build. The project card shows a **Dev** label and the date of the build.
+- **Check for updates** offers a newer build when there is one. The update works in the same way as for a point release, with a snapshot and an automatic restore.
+- A site on the latest point release of 4.4 or later can be upgraded to main.
+- A site on main stays there until a stable version comes out that is newer than its build. If the dialog offers both a stable version and a newer build of main, choose the stable version to leave main: after the newer build, the site can no longer move to it.
+- Existing sites on main keep working when you turn the setting off.
+
 ---
 
 ## 🚀 Installation & Usage

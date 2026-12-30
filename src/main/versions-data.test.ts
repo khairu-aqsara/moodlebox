@@ -18,7 +18,9 @@ describe('assets/versions.json', () => {
   it('uses the newest PHP each supported Moodle version supports', () => {
     // From the moodledev.io release notes; 4.5 also blocks 8.4 in environment.xml
     const php = Object.fromEntries(
-      data.releases.filter((r) => !r.hidden).map((r) => [r.version, r.requirements.php])
+      data.releases
+        .filter((r) => !r.hidden && r.type !== 'development')
+        .map((r) => [r.version, r.requirements.php])
     )
     expect(php).toEqual({ '5.3': '8.4', '5.2': '8.4', '5.1': '8.4', '4.5': '8.3' })
   })
@@ -38,6 +40,13 @@ describe('assets/versions.json', () => {
     const hidden = data.releases.filter((r) => r.hidden).map((r) => r.version)
     expect(hidden).toEqual(['5.0', '4.4'])
     expect(data.releases.filter((r) => !r.hidden).length).toBeGreaterThan(0)
+  })
+
+  it('lists main last, with the containers of the newest stable version', () => {
+    const main = data.releases.at(-1)
+    expect(main).toMatchObject({ version: 'main', type: 'development', branch: 'main' })
+    expect(main?.requirements).toEqual(data.releases[0].requirements)
+    expect(data.releases.filter((r) => r.type === 'development')).toHaveLength(1)
   })
 
   it('has no duplicate versions', () => {

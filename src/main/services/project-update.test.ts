@@ -116,7 +116,16 @@ describe('ProjectService updates', () => {
           type: 'stable',
           upgradeFrom: '4.2.3'
         },
-        { version: '4.5', requirements: {}, composer: false, type: 'lts', upgradeFrom: '4.1.2' }
+        { version: '4.5', requirements: {}, composer: false, type: 'lts', upgradeFrom: '4.1.2' },
+        {
+          version: 'main',
+          requirements: {},
+          composer: true,
+          webroot: 'public',
+          type: 'development',
+          branch: 'main',
+          upgradeFrom: '4.4'
+        }
       ]
     }
     containers.mockResolvedValue({ running: true, healthy: true, containerCount: 4 })
@@ -354,6 +363,15 @@ describe('ProjectService updates', () => {
       expect(stored[0].errorMessage).toBeUndefined()
     })
 
+    it('remembers that a snapshot is of main, although it can have a stable name', async () => {
+      const file = join(path, '.snapshot', 'snapshot.json')
+      const meta = JSON.parse(await fs.readFile(file, 'utf8'))
+      await fs.writeFile(file, JSON.stringify({ ...meta, onMain: true }))
+      vi.mocked(restoreInterrupted).mockImplementationOnce(() => installed('5.3+'))
+      await service.restoreSnapshot('p1')
+      expect(stored[0].moodleVersion).toBe('main')
+    })
+
     it('keeps the error of the site when a check stops the restore', async () => {
       stored[0].status = 'error'
       stored[0].errorMessage = 'broken add-on'
@@ -474,7 +492,6 @@ describe('ProjectService updates', () => {
     })
 
     it.each([
-      ['a version that is not offered', current, '5.2'],
       ['a site that has to go to its latest point release first', available, '5.3'],
       ['no version, on a site that has no update', current, undefined]
     ])('changes nothing for %s', async (_case, check, target) => {
@@ -515,6 +532,65 @@ describe('ProjectService updates', () => {
     finish()
     await update
     expect(status()).toBe('ready')
+  })
+
+  describe('main', () => {
+    const development = (): unknown => vi.mocked(checkForUpdate).mock.calls[0][5]
+    const request = (): unknown => vi.mocked(updateSite).mock.calls[0][0]
+    const [from, to] = ['6.0dev (Build: 20261208)', '6.0dev (Build: 20261215)']
+
+    it('is only offered when the setting is on', async () => {
+      await service.checkForUpdate('p1')
+      expect(development()).toBeUndefined()
+      vi.mocked(checkForUpdate).mockClear()
+      const { versionsData } = service as unknown as { versionsData: unknown }
+      service = new ProjectService(() => true)
+      Object.assign(service, { versionsData })
+      await service.checkForUpdate('p1')
+      expect(development()).toMatchObject({ version: 'main', branch: 'main', installed: false })
+    })
+
+    it('updates a site on main to the build of the check, with the setting off', async () => {
+      stored[0].moodleVersion = 'main'
+      const found = { ...available, installed: from, latest: to, branch: 'main', commit: 'abc' }
+      vi.mocked(checkForUpdate).mockResolvedValue(found)
+      expect(await service.updateSite('p1')).toEqual({ status: 'updated' })
+      expect(development()).toMatchObject({ installed: true })
+      expect(request()).toMatchObject({ from, to, fromBranch: 'main', commit: 'abc' })
+      expect(request()).toMatchObject({ newVersion: true, newLayout: false, composer: true })
+      expect(stored[0].moodleVersion).toBe('main')
+    })
+
+    it('says so when main cannot be found any more', async () => {
+      const current = { status: 'current' as const, installed: '5.3.2', latest: '5.3.2' }
+      vi.mocked(checkForUpdate).mockResolvedValue({ ...current, branch: '5.3' })
+      expect(await service.updateSite('p1', undefined, 'main')).toMatchObject({
+        status: 'not-started',
+        message: expect.stringContaining('Moodle main is not available')
+      })
+      expect(updateSite).not.toHaveBeenCalled()
+      expect(status()).toBe('ready')
+    })
+
+    it.each([
+      ['5.3', '5.3', 'main', { fromBranch: undefined, commit: 'abc' }],
+      ['main', 'main', '5.3', { fromBranch: 'main', commit: undefined }]
+    ])('moves a site from %s to another version', async (stays, branch, version, expected) => {
+      stored[0].moodleVersion = stays
+      vi.mocked(checkForUpdate).mockResolvedValue({
+        status: 'current',
+        installed: 'x',
+        latest: 'x',
+        branch,
+        upgrades: {
+          versions: [{ version, release: 'y', lts: false, commit: expected.commit }],
+          switchesToGit: false
+        }
+      })
+      await service.updateSite('p1', undefined, version)
+      expect(request()).toMatchObject({ to: 'y', newVersion: true, ...expected })
+      expect(stored[0].moodleVersion).toBe(version)
+    })
   })
 
   it.each(['error', 'starting'] as const)('refuses to update a site in status %s', async (s) => {

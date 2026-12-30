@@ -8,6 +8,9 @@ import { promisify } from 'util'
 import { MOODLE_REPO, siteGitArgs, type GitRunner } from './git-service'
 import {
   addOnFolders,
+  buildRef,
+  installedBuild,
+  keepBuild,
   alignWithTag,
   leftoverFiles,
   planMoves,
@@ -15,9 +18,8 @@ import {
   checkOut,
   clearGitLock,
   currentCommit,
-  editedFiles,
+  compareCode,
   ensureTag,
-  extraFiles,
   codeChanges,
   keepCommit,
   ownCode,
@@ -50,6 +52,140 @@ function fakeGit(answers: Record<string, string | Error> = {}): {
   }
   return { run, commands }
 }
+
+describe('builds of a branch', () => {
+  let path: string
+  let moodle: string
+  const git = (folder: string, ...args: string[]): string =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e.com', ...args], {
+      cwd: folder,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim()
+  const run: GitRunner = async (_path, args, onOutput) => {
+    const local = args.map((arg) => (arg === MOODLE_REPO ? `file://${moodle}` : arg))
+    const output = git(join(path, 'moodlecode'), ...local)
+    onOutput?.(output, 'stdout')
+  }
+  const release = async (text: string, date: string): Promise<string> => {
+    await fs.writeFile(join(moodle, 'version.php'), text)
+    git(moodle, 'add', '.')
+    vi.stubEnv('GIT_COMMITTER_DATE', date)
+    git(moodle, 'commit', '--quiet', '-m', text)
+    vi.unstubAllEnvs()
+    return git(moodle, 'rev-parse', 'HEAD')
+  }
+
+  beforeEach(async () => {
+    path = await fs.mkdtemp(join(tmpdir(), 'moodledocks-builds-'))
+    moodle = join(path, 'upstream')
+    await fs.mkdir(moodle)
+    git(moodle, 'init', '--quiet', '--initial-branch=main')
+    git(moodle, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+    await release('one', '2026-12-01T00:00:00Z')
+    git(
+      path,
+      'clone',
+      '--quiet',
+      '--depth',
+      '1',
+      '--branch',
+      'main',
+      `file://${moodle}`,
+      'moodlecode'
+    )
+  })
+  afterEach(() => fs.rm(path, { recursive: true, force: true }))
+
+  it('updates from the first install to a newer build, and back', async () => {
+    const first = await installedBuild(path, 'main', run)
+    expect(first).toBe(await currentCommit(path, run))
+    const next = buildRef(await release('two', '2026-12-08T00:00:00Z'))
+    await release('three', '2026-12-15T00:00:00Z')
+    await ensureTag(path, next, run)
+    await alignWithTag(path, first, run)
+    const before = await currentCommit(path, run)
+    await checkOut(path, next, { run })
+    expect(await fs.readFile(join(path, 'moodlecode', 'version.php'), 'utf8')).toBe('two')
+    expect(buildRef(await installedBuild(path, 'main', run))).toBe(next)
+    expect((await compareCode(path, next, run)).edited).toEqual([])
+    await checkOut(path, before, { run, force: true })
+    expect(await installedBuild(path, 'main', run)).toBe(first)
+  })
+
+  it("still finds Moodle's own build under a commit of the user", async () => {
+    const code = join(path, 'moodlecode')
+    await fs.writeFile(join(code, 'version.php'), 'mine')
+    git(code, 'commit', '--quiet', '-am', 'mine')
+    const build = await installedBuild(path, 'main', run)
+    expect((await compareCode(path, build, run)).edited).toEqual(['version.php'])
+  })
+
+  it('follows a git pull of the user', async () => {
+    await release('two', '2026-12-08T00:00:00Z')
+    git(join(path, 'moodlecode'), 'pull', '--quiet', '--ff-only')
+    expect((await compareCode(path, await installedBuild(path, 'main', run), run)).edited).toEqual(
+      []
+    )
+  })
+
+  it('is not confused by an editor that fetches in the background', async () => {
+    const code = join(path, 'moodlecode')
+    const first = await currentCommit(path, run)
+    await release('two', '2026-12-08T00:00:00Z')
+    git(code, 'fetch', '--quiet')
+    expect(await installedBuild(path, 'main', run)).toBe(first)
+    git(code, 'merge', '--quiet', '--ff-only', 'origin/main')
+    const pulled = await currentCommit(path, run)
+    await release('three', '2026-12-15T00:00:00Z')
+    git(code, 'fetch', '--quiet')
+    expect(await installedBuild(path, 'main', run)).toBe(pulled)
+  })
+
+  it('still knows the older build after the newer one was downloaded and undone', async () => {
+    const code = join(path, 'moodlecode')
+    const first = await installedBuild(path, 'main', run)
+    await keepBuild(path, first, run)
+    const next = buildRef(await release('two', '2026-12-08T00:00:00Z'))
+    await ensureTag(path, next, run)
+    await checkOut(path, next, { run })
+    await checkOut(path, first, { run, force: true })
+    git(code, 'fetch', '--quiet')
+    // The shallow history no longer connects the two.
+    expect(() => git(code, 'merge-base', 'HEAD', 'origin/main')).toThrow()
+    expect(await installedBuild(path, 'main', run)).toBe(first)
+  })
+
+  it('knows a build that the user fetched without its history', async () => {
+    const code = join(path, 'moodlecode')
+    const pull = async (text: string, date: string): Promise<void> => {
+      await release(text, date)
+      git(code, 'fetch', '--quiet', '--depth', '1')
+    }
+    await pull('two', '2026-12-08T00:00:00Z')
+    git(code, 'reset', '--quiet', '--hard', 'origin/main')
+    const mine = await currentCommit(path, run)
+    await pull('three', '2026-12-15T00:00:00Z')
+    expect(await installedBuild(path, 'main', run)).toBe(mine)
+  })
+
+  it('prefers the build of a git pull over an older one, also without the history', async () => {
+    const code = join(path, 'moodlecode')
+    await keepBuild(path, await currentCommit(path, run), run)
+    await release('two', '2026-12-08T00:00:00Z')
+    git(code, 'pull', '--quiet', '--ff-only')
+    const pulled = await currentCommit(path, run)
+    await release('three', '2026-12-15T00:00:00Z')
+    git(code, 'fetch', '--quiet', '--depth', '1')
+    expect(await installedBuild(path, 'main', run)).toBe(pulled)
+  })
+
+  it('stops for code that is not based on a build', async () => {
+    git(join(path, 'moodlecode'), 'checkout', '--quiet', '--orphan', 'other')
+    git(join(path, 'moodlecode'), 'commit', '--quiet', '-m', 'other')
+    await expect(installedBuild(path, 'main', run)).rejects.toThrow('not based on a build')
+  })
+})
 
 describe('siteGitArgs', () => {
   const args = siteGitArgs(['status'], 'git-1')
@@ -152,18 +288,25 @@ describe('git steps of an update', () => {
   })
 
   it('lists edited core files against the installed release, so committed edits count', async () => {
-    const git = fakeGit({ diff: 'public/index.php\0lib/a file.php\0' })
-    expect(await editedFiles(path, 'v5.3.1', git.run)).toEqual([
-      'public/index.php',
-      'lib/a file.php'
-    ])
+    const diff =
+      'M\0public/index.php\0U\0lib/a file.php\0M\0lib/a file.php\0D\0b.php\0A\0mod/x.php\0'
+    const git = fakeGit({ diff })
+    expect(await compareCode(path, 'v5.3.1', git.run)).toEqual({
+      edited: ['public/index.php', 'lib/a file.php'],
+      deleted: ['b.php'],
+      extra: ['mod/x.php']
+    })
     expect(git.commands).toEqual([
-      'diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=a -z v5.3.1 --'
+      'diff --no-ext-diff --no-textconv --no-renames --name-status -z v5.3.1 --'
     ])
   })
 
   it('gives an empty list for untouched code', async () => {
-    expect(await editedFiles(path, 'v5.3.1', fakeGit().run)).toEqual([])
+    expect(await compareCode(path, 'v5.3.1', fakeGit().run)).toEqual({
+      edited: [],
+      deleted: [],
+      extra: []
+    })
   })
 
   it('finds files of the site that have the name of a new core file', async () => {
@@ -189,14 +332,6 @@ describe('git steps of an update', () => {
     await fs.writeFile(join(path, 'moodlecode', 'Name.php'), '')
     const git = fakeGit({ diff: 'D\0old\0A\0old/new.php\0D\0Name.php\0A\0name.php\0' })
     expect(await blockingFiles(path, 'v5.3.1', 'v5.3.2', git.run)).toEqual([])
-  })
-
-  it('finds files in git that are not part of the release, such as add-ons', async () => {
-    const git = fakeGit({ diff: 'mod/addon/version.php\0' })
-    expect(await extraFiles(path, 'v5.3.1', git.run)).toEqual(['mod/addon/version.php'])
-    expect(git.commands[0]).toContain('--diff-filter=A -z v5.3.1 --')
-    await editedFiles(path, 'v5.3.1', git.run)
-    expect(git.commands[1]).toContain('--diff-filter=a -z v5.3.1 --')
   })
 
   it('reads the current commit without the lines Docker prints', async () => {
@@ -359,9 +494,9 @@ describe('with real git', () => {
     await fs.writeFile(code('core.php'), 'edited')
     commit('my edit')
     const mine = git('rev-parse', 'mine')
-    expect(await editedFiles(path, 'v5.3.1', run)).toEqual(['core.php'])
+    expect((await compareCode(path, 'v5.3.1', run)).edited).toEqual(['core.php'])
     git('restore', '--source=v5.3.1', '--staged', '--worktree', 'core.php')
-    expect(await editedFiles(path, 'v5.3.1', run)).toEqual([])
+    expect((await compareCode(path, 'v5.3.1', run)).edited).toEqual([])
 
     await alignWithTag(path, 'v5.3.1', run)
     expect(await currentCommit(path, run)).toBe(git('rev-parse', 'v5.3.1^{commit}').trim())
@@ -374,9 +509,9 @@ describe('with real git', () => {
     await fs.writeFile(code('addon.php'), 'addon')
     git('add', '.')
     commit('addon')
-    expect(await extraFiles(path, 'v5.3.1', run)).toEqual(['addon.php'])
+    expect((await compareCode(path, 'v5.3.1', run)).extra).toEqual(['addon.php'])
     git('rm', '-q', '--cached', 'addon.php')
-    expect(await extraFiles(path, 'v5.3.1', run)).toEqual([])
+    expect((await compareCode(path, 'v5.3.1', run)).extra).toEqual([])
 
     await alignWithTag(path, 'v5.3.1', run)
     await checkOut(path, 'v5.3.2', { run })
@@ -530,6 +665,43 @@ describe('what a snapshot keeps of the code', () => {
       'b.php',
       'c.php',
       'cut-off.php'
+    ])
+  })
+
+  it.each([0, 100])('repairs a damaged index of %i bytes', async (size) => {
+    const commit = git('rev-parse', 'HEAD').trim()
+    await write('lib/a.php', 'edited')
+    await fs.writeFile(join(path, 'moodlecode', '.git', 'index'), Buffer.alloc(size))
+    expect(await resetCode(path, commit, true, run, true)).toBe(true)
+    expect(git('status', '--porcelain', '--untracked-files=no')).toBe('')
+  })
+
+  it('writes every file again on Linux, which repairs permissions', async () => {
+    const file = join(path, 'moodlecode', 'lib/a.php')
+    await fs.chmod(file, 0o600)
+    git('-c', 'core.fileMode=false', 'update-index', '--refresh')
+    await resetCode(path, git('rev-parse', 'HEAD').trim(), true, run, false)
+    expect((await fs.stat(file)).mode & 0o777).not.toBe(0o600)
+  })
+
+  it('leaves files alone that are already right', async () => {
+    const commit = git('rev-parse', 'HEAD').trim()
+    const file = join(path, 'moodlecode', 'lib/a.php')
+    const before = (await fs.stat(file)).mtimeMs
+    await write('lib/b.php', 'edited')
+    await write('lib/staged.php', 'mine')
+    git('add', 'lib/staged.php')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await resetCode(path, commit, true, run, true)
+    expect((await fs.stat(file)).mtimeMs).toBe(before)
+    expect(git('status', '--porcelain', '--untracked-files=no')).toBe('')
+    // What the user had only staged is gone, or counts as their own file, which goes next.
+    const own = await ownCode(path, run)
+    const files = await fs.readdir(join(path, 'moodlecode', 'lib'))
+    expect(files.filter((name) => !own.includes(`lib/${name}`))).toEqual([
+      'a.php',
+      'b.php',
+      'c.php'
     ])
   })
 

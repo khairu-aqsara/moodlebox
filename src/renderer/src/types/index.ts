@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 export const MoodleVersionSchema = z.object({
   version: z.string(),
-  type: z.enum(['lts', 'stable']),
+  type: z.enum(['lts', 'stable', 'development']),
   download: z.string().optional(),
   requirements: z.object({
     php: z.string(),

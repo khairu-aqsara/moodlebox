@@ -7,6 +7,8 @@ export interface SnapshotMeta {
   release: string
   commit: string
   createdAt: string
+  /** The site was on Moodle's main branch, whose release text can look like a stable one */
+  onMain?: boolean
   /** Files of Moodle that the user had deleted; git would bring them back */
   deleted?: string[]
 }

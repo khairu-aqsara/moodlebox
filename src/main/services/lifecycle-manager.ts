@@ -109,7 +109,7 @@ export class LifecycleManager {
       )
       onLog?.(`🔍 Resolving latest Moodle ${version.version} release from GitHub...`)
       // Git runs in the site's Moodle container, so this also pulls that image if it's missing.
-      const tag = await resolveLatestTag(project.path, version.version)
+      const tag = version.branch ?? (await resolveLatestTag(project.path, version.version))
       onLog?.(`✓ Resolved: ${tag}`)
 
       reportStep(onStatusUpdate, 'provisioning', 'download', 'Downloading Moodle source code...')
@@ -117,6 +117,7 @@ export class LifecycleManager {
 
       let lastLogged = -10
       await cloneMoodle(project.path, tag, {
+        isBranch: version.branch !== undefined,
         onLog,
         onProgress: (progress) => {
           const percentage = overallClonePercent(progress)

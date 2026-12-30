@@ -3,7 +3,7 @@ import { join } from 'path'
 import log from 'electron-log'
 import { CRON_READY_MARKER } from '../constants'
 import type { SnapshotMeta } from './snapshot'
-import { tagFor } from './git-update'
+import { buildRef, tagFor } from './git-update'
 
 export type UpdateOutcome =
   | { status: 'updated' }
@@ -17,6 +17,10 @@ export interface UpdateRequest {
   path: string
   from: string
   to: string
+  /** The branch of a site that is on a development version */
+  fromBranch?: string
+  /** The commit to update to, for a development version; it has no tag */
+  commit?: string
   composer: boolean
   wasRunning: boolean
   /** To another version, such as 4.5 to 5.1, which can need other images */
@@ -35,9 +39,10 @@ export interface UpdateSteps {
   stopHelpers: () => Promise<void>
   clearGitLock: () => Promise<void>
   switchToGit: (tag: string) => Promise<void>
+  /** The build that a site on a development version has */
+  installedBuild: (branch: string) => Promise<string>
   ensureTag: (tag: string) => Promise<void>
-  editedFiles: (tag: string) => Promise<string[]>
-  extraFiles: (tag: string) => Promise<string[]>
+  compareCode: (ref: string) => Promise<{ edited: string[]; extra: string[]; deleted: string[] }>
   blockingFiles: (fromTag: string, toTag: string) => Promise<string[]>
   alignWithTag: (tag: string) => Promise<void>
   currentCommit: () => Promise<string>
@@ -59,8 +64,11 @@ export interface UpdateSteps {
   restoreSnapshot: () => Promise<void>
   snapshotCommit: () => Promise<string>
   hasCommit: (commit: string) => Promise<boolean>
-  /** For a restore that the user asked for; leaves folders mounted over the code alone */
-  resetCode: (commit: string, newIndex: boolean) => Promise<void>
+  /**
+   * For a restore that the user asked for; leaves folders mounted over the code alone. Gives
+   * false when only git's list of files could be set, and not the files.
+   */
+  resetCode: (commit: string, newIndex: boolean) => Promise<boolean>
   /** Removes the add-ons and other files that are not part of Moodle */
   removeOwnCode: () => Promise<void>
   /** Makes the code as it was in the snapshot, on top of the snapshot's commit */
@@ -90,6 +98,8 @@ export const updateFile = (path: string): string => join(path, '.moodledocks', '
 export interface InterruptedUpdate {
   from: string
   to: string
+  /** What to check out for `to`, when that is not a release */
+  ref?: string
   moves?: string[]
   /** Set when the user is restoring a snapshot: the commit that the site was on before */
   restoring?: string
@@ -152,6 +162,7 @@ export async function updateSite(
   }
 
   // Everything that needs the internet, or can find a problem, runs while the site is still up.
+  const toRef = request.commit ? buildRef(request.commit) : tagFor(to)
   let commit: string
   let moves: string[] = []
   try {
@@ -159,32 +170,37 @@ export async function updateSite(
     await assertInstalled(path, request.wasRunning, 'then update it')
     await steps.checkFolders()
     await steps.clearGitLock()
-    if (await steps.isGitSite()) {
-      await steps.ensureTag(tagFor(from))
+    const isGit = await steps.isGitSite()
+    if (request.fromBranch && !isGit) throw new Error("The site's code has no git repository.")
+    const fromRef = request.fromBranch
+      ? await steps.installedBuild(request.fromBranch)
+      : tagFor(from)
+    if (isGit) {
+      if (!request.fromBranch) await steps.ensureTag(fromRef)
     } else {
       onLog("🔀 Switching the site's code to git...")
-      await steps.switchToGit(tagFor(from))
+      await steps.switchToGit(fromRef)
     }
-    const files = await steps.editedFiles(tagFor(from))
+    const { edited, deleted, extra } = await steps.compareCode(fromRef)
+    const files = [...edited, ...deleted].sort()
     if (files.length > 0) {
       onLog(`❌ Edited Moodle core files:\n${files.join('\n')}`)
       return { status: 'edited', files }
     }
-    const extra = await steps.extraFiles(tagFor(from))
     if (extra.length > 0) {
       onLog(`❌ Files in git that are not part of Moodle:\n${extra.join('\n')}`)
       return { status: 'extra', files: extra }
     }
     onLog(`📥 Downloading Moodle ${to}...`)
-    await steps.ensureTag(tagFor(to))
-    const blocking = await steps.blockingFiles(tagFor(from), tagFor(to))
+    await steps.ensureTag(toRef)
+    const blocking = await steps.blockingFiles(fromRef, toRef)
     if (request.newLayout) {
-      const plan = await steps.planMoves(tagFor(from), tagFor(to))
+      const plan = await steps.planMoves(fromRef, toRef)
       moves = plan.moves
       blocking.push(...plan.conflicts.filter((file) => !blocking.includes(file)))
     }
     if (request.newVersion) {
-      const left = await steps.leftoverFiles(tagFor(from), tagFor(to), !!request.newLayout)
+      const left = await steps.leftoverFiles(fromRef, toRef, !!request.newLayout)
       blocking.push(...left.filter((file) => !blocking.includes(file)))
     }
     if (blocking.length > 0) {
@@ -192,7 +208,7 @@ export async function updateSite(
       return { status: 'blocked', latest: to, files: blocking }
     }
     if (request.newVersion) await steps.prepareVersion()
-    await steps.alignWithTag(tagFor(from))
+    await steps.alignWithTag(fromRef)
     commit = await steps.currentCommit()
   } catch (error) {
     return notStarted(error)
@@ -223,12 +239,12 @@ export async function updateSite(
   }
 
   try {
-    await writeUpdateFile(path, { from, to, moves })
+    await writeUpdateFile(path, { from, to, ref: request.commit && toRef, moves })
     // Cron waits for this file, so it can't run in the middle of the upgrade.
     await fs.rm(join(path, 'moodledata', CRON_READY_MARKER), { force: true })
     onStep('code', `Updating the code to Moodle ${to}...`)
     onLog(`🔀 Checking out Moodle ${to}...`)
-    await steps.checkOut(tagFor(to), false)
+    await steps.checkOut(toRef, false)
     if (moves.length > 0) await steps.moveAddOns(moves, true)
     if (request.newVersion) {
       await steps.changeVersion()
@@ -284,7 +300,7 @@ export async function restoreInterrupted(
     const newest = update?.to
     if (newest) {
       try {
-        await steps.checkOut(tagFor(newest), true)
+        await steps.checkOut(update.ref ?? tagFor(newest), true)
       } catch (error) {
         request.onLog(`⚠️ ${messageOf(error)}`)
         await steps.clearGitLock()
@@ -292,9 +308,9 @@ export async function restoreInterrupted(
     }
     const commit = await steps.snapshotCommit()
     if (restoring) {
-      await steps.resetCode(restoring, true)
+      const isReset = await steps.resetCode(restoring, true)
       await steps.removeOwnCode()
-      await steps.resetCode(commit, false)
+      if (!isReset || restoring !== commit) await steps.resetCode(commit, false)
       await steps.restoreOwnCode()
     } else {
       await steps.checkOut(commit, true)

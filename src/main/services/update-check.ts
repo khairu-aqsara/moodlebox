@@ -2,9 +2,11 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import log from 'electron-log'
 import { readInstalledRelease } from './installed-release'
-import { resolveLatestTags, runGitInContainer, runSiteGit } from './git-service'
+import { resolveBranch, resolveLatestTags, runGitInContainer, runSiteGit } from './git-service'
 import { addOnFolders, isGitSite } from './git-update'
+import { buildLabels, fetchBuild, readInstalledBuild, type MoodleBuild } from './moodle-build'
 import { isOldSite } from './old-site'
+import { compareVersions } from './site-version'
 import { readSnapshot, runProjectShell, snapshotSize } from './snapshot'
 
 /** What the user should know before starting the update. */
@@ -18,15 +20,29 @@ interface SiteDetails {
   addOns?: string[]
 }
 
+interface NewerVersion {
+  version: string
+  release: string
+  lts: boolean
+  /** The build to install, for a development version */
+  commit?: string
+}
+
 /** The newer versions for a site on the highest point release of its own version. */
 export interface Upgrades extends SiteDetails {
   /** For a site from MoodleDocks 1.2.6 or earlier */
   updatesDocker?: boolean
-  versions: { version: string; release: string; lts: boolean }[]
+  versions: NewerVersion[]
 }
 
 export type UpdateCheck =
-  | ({ status: 'available'; installed: string; latest: string; branch: string } & SiteDetails)
+  | ({
+      status: 'available'
+      installed: string
+      latest: string
+      branch: string
+      commit?: string
+    } & SiteDetails)
   | {
       status: 'current'
       installed: string
@@ -81,7 +97,43 @@ type SiteReader = (
 ) => Promise<SiteDetails>
 
 /** The versions that a site on this branch and release can be upgraded to, in order. */
-type NewerVersions = (branch: string, installed: string) => { version: string; lts: boolean }[]
+type NewerVersions = (branch: string, installed: string) => StableVersion[]
+
+interface StableVersion {
+  version: string
+  lts: boolean
+}
+
+/** Moodle's main branch, for a site that is on it or can be upgraded to it. */
+export interface DevelopmentOptions {
+  version: string
+  branch: string
+  upgradeFrom?: string
+  /** The site is on this version */
+  installed: boolean
+  /** The stable versions from this one on, which a site on main could move to */
+  stableFrom: (branch: string) => StableVersion[]
+}
+
+interface BuildLookup {
+  /** The newest build of a branch */
+  latest: (
+    projectPath: string,
+    branch: string,
+    signal: AbortSignal
+  ) => Promise<MoodleBuild & { commit: string }>
+  ofTag: (tag: string, signal: AbortSignal) => Promise<MoodleBuild>
+}
+
+const buildsOnGitHub: BuildLookup = {
+  latest: async (projectPath, branch, signal) => {
+    const commit = await resolveBranch(projectPath, branch, (path, args, onOutput) =>
+      runGitInContainer(path, args, onOutput, signal)
+    )
+    return { commit, ...(await fetchBuild(commit, signal)) }
+  },
+  ofTag: fetchBuild
+}
 
 const usesOldSetup = (projectPath: string): Promise<boolean> =>
   fs.readFile(join(projectPath, 'docker-compose.yml'), 'utf8').then(isOldSite, () => false)
@@ -148,13 +200,18 @@ export async function checkForUpdate(
   isDockerRunning: () => Promise<boolean>,
   resolveTags: TagResolver = resolveTagsWithLimits,
   readSite: SiteReader = readSiteDetails,
-  newer: NewerVersions = () => []
+  newer: NewerVersions = () => [],
+  development?: DevelopmentOptions,
+  builds: BuildLookup = buildsOnGitHub
 ): Promise<UpdateCheck> {
   const previous = runningChecks.get(projectPath)
   previous?.cancel()
   const controller = new AbortController()
   const done = Promise.resolve(previous?.done).then(() =>
-    runCheck(projectPath, isDockerRunning, resolveTags, readSite, newer, controller.signal)
+    runCheck(
+      { projectPath, isDockerRunning, resolveTags, readSite, newer, development, builds },
+      controller.signal
+    )
   )
   const check = { cancel: () => controller.abort(), done }
   runningChecks.set(projectPath, check)
@@ -165,20 +222,91 @@ export async function checkForUpdate(
   }
 }
 
-async function runCheck(
-  projectPath: string,
-  isDockerRunning: () => Promise<boolean>,
-  resolveTags: TagResolver,
-  readSite: SiteReader,
-  newer: NewerVersions,
+interface CheckInput {
+  projectPath: string
+  isDockerRunning: () => Promise<boolean>
+  resolveTags: TagResolver
+  readSite: SiteReader
+  newer: NewerVersions
+  development?: DevelopmentOptions
+  builds: BuildLookup
+}
+
+/** The upgrade to main, if a site on a stable release can take it. */
+async function upgradeToMain(
+  { projectPath, development, builds }: CheckInput,
+  installed: string,
   cancelled: AbortSignal
+): Promise<NewerVersion | undefined> {
+  if (!development || compareVersions(installed, development.upgradeFrom ?? '0') < 0) return
+  try {
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(DETAILS_TIMEOUT_MS)])
+    const site = await readInstalledBuild(projectPath)
+    const latest = await builds.latest(projectPath, development.branch, signal)
+    if (!site || latest.version <= site.version) return
+    const { version } = development
+    return { version, release: latest.release, lts: false, commit: latest.commit }
+  } catch (error) {
+    // The stable versions are still worth showing.
+    cancelled.throwIfAborted()
+    log.warn(`Could not look up Moodle ${development.version}: ${error}`)
+    return
+  }
+}
+
+/**
+ * A site on main can take the newest build of main, or move to a stable version that came out
+ * after its own build. Moodle can't go back from a build that is newer than the stable version.
+ */
+async function checkMain(
+  { projectPath, resolveTags, readSite, builds }: CheckInput,
+  development: DevelopmentOptions,
+  site: MoodleBuild,
+  signal: AbortSignal
 ): Promise<UpdateCheck> {
-  const timedOut = AbortSignal.timeout(CHECK_TIMEOUT_SECONDS * 1000)
-  const signal = AbortSignal.any([cancelled, timedOut])
+  const number = /^\d+\.\d+/.exec(site.release)?.[0]
+  const candidates = number ? development.stableFrom(number) : []
+  // One after the other, so that a check that fails leaves no container behind
+  const main = await builds.latest(projectPath, development.branch, signal)
+  const names = candidates.map(({ version }) => version)
+  const tags = names.length > 0 ? await resolveTags(projectPath, names, signal) : {}
+  const versions: NewerVersion[] = []
+  for (const { version, lts } of candidates) {
+    const tag = tags[version]
+    if (!tag || (await builds.ofTag(tag, signal)).version <= site.version) continue
+    versions.push({ version, release: compareReleases(version, tag).latest, lts })
+  }
+
+  const [installed, latest] = buildLabels(site, main)
+  const { version, branch } = development
+  const { commit } = main
+  const isNewer = main.version > site.version
+  if (versions.length > 0) {
+    if (isNewer) versions.push({ version, release: latest, lts: false, commit })
+    const upgrades = { versions, ...(await readSite(projectPath, signal, true)) }
+    return { status: 'current', installed, latest, branch, upgrades }
+  }
+  if (!isNewer) return { status: 'current', installed, latest: installed, branch }
+  const details = await readSite(projectPath, signal, false)
+  return { status: 'available', installed, latest, branch, commit, ...details }
+}
+
+async function runCheck(input: CheckInput, cancelled: AbortSignal): Promise<UpdateCheck> {
+  const { projectPath, isDockerRunning, resolveTags, readSite, newer, development } = input
+  let timedOut = AbortSignal.timeout(CHECK_TIMEOUT_SECONDS * 1000)
+  let signal = AbortSignal.any([cancelled, timedOut])
   try {
     const installed = (await readInstalledRelease(projectPath))?.release
     if (!installed) {
       return { status: 'failed', message: 'The installed Moodle release could not be read.' }
+    }
+    if (development?.installed) {
+      const site = await readInstalledBuild(projectPath)
+      if (!site) throw new Error('The installed Moodle version could not be read.')
+      if (!(await isDockerRunning())) return { status: 'no-docker' }
+      const result = await checkMain(input, development, site, signal)
+      cancelled.throwIfAborted()
+      return result
     }
     const branch = STABLE_RELEASE.exec(installed)?.[1]
     if (!branch) {
@@ -199,13 +327,24 @@ async function runCheck(
     if (!updateAvailable) {
       const current = { status: 'current' as const, installed, latest, branch }
       const released = targets.filter(({ version }) => tags[version])
-      if (released.length === 0) return current
+      const main = installed.endsWith('+')
+        ? undefined
+        : await upgradeToMain(input, installed, cancelled)
+      if (released.length === 0 && !main) return current
+      if (development) {
+        // The lookup of main can use up the time, but the stable versions are already known.
+        timedOut = AbortSignal.timeout(CHECK_TIMEOUT_SECONDS * 1000)
+        signal = AbortSignal.any([cancelled, timedOut])
+      }
       const upgrades = {
-        versions: released.map(({ version, lts }) => ({
-          version,
-          release: compareReleases(version, tags[version]).latest,
-          lts
-        })),
+        versions: [
+          ...released.map(({ version, lts }) => ({
+            version,
+            release: compareReleases(version, tags[version]).latest,
+            lts
+          })),
+          ...(main ? [main] : [])
+        ],
         ...(await readSite(projectPath, signal, true)),
         ...((await usesOldSetup(projectPath)) && { updatesDocker: true })
       }

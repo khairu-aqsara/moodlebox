@@ -23,11 +23,22 @@ export function newerVersions(
 ): MoodleVersion[] {
   return releases
     .filter(
-      ({ version, hidden, upgradeFrom }) =>
+      ({ version, type, hidden, upgradeFrom }) =>
         !hidden &&
+        type !== 'development' &&
         compareVersions(version, branch) > 0 &&
         upgradeFrom !== undefined &&
         compareVersions(installed, upgradeFrom) >= 0
+    )
+    .sort((a, b) => compareVersions(a.version, b.version))
+}
+
+/** The stable versions that a development version, such as 6.0dev, can become. */
+export function stableVersionsFrom(releases: MoodleVersion[], branch: string): MoodleVersion[] {
+  return releases
+    .filter(
+      ({ version, type, hidden }) =>
+        !hidden && type !== 'development' && compareVersions(version, branch) >= 0
     )
     .sort((a, b) => compareVersions(a.version, b.version))
 }

@@ -9,14 +9,16 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ onClose }: SettingsModalProps): React.JSX.Element {
-  const { theme, workspaceFolder, updateSettings, selectFolder } = useSettingsStore()
+  const { theme, workspaceFolder, showDevelopmentVersions, updateSettings, selectFolder } =
+    useSettingsStore()
+  const [localDevelopment, setLocalDevelopment] = useState(showDevelopmentVersions)
   const [localTheme, setLocalTheme] = useState(theme)
   const [localFolder, setLocalFolder] = useState(workspaceFolder)
 
-  useEffect(() => {
-    setLocalTheme(theme)
-    setLocalFolder(workspaceFolder)
-  }, [theme, workspaceFolder])
+  // Separate, because choosing a folder saves it at once and must not undo the other choices.
+  useEffect(() => setLocalTheme(theme), [theme])
+  useEffect(() => setLocalFolder(workspaceFolder), [workspaceFolder])
+  useEffect(() => setLocalDevelopment(showDevelopmentVersions), [showDevelopmentVersions])
 
   // Handle Escape key to close modal
   useEffect(() => {
@@ -34,7 +36,8 @@ export function SettingsModal({ onClose }: SettingsModalProps): React.JSX.Elemen
   const handleSave = async (): Promise<void> => {
     await updateSettings({
       theme: localTheme,
-      workspaceFolder: localFolder
+      workspaceFolder: localFolder,
+      showDevelopmentVersions: localDevelopment
     })
     onClose()
   }
@@ -135,6 +138,28 @@ export function SettingsModal({ onClose }: SettingsModalProps): React.JSX.Elemen
               </Button>
             </div>
           </div>
+
+          {/* Development versions */}
+          <label className="flex items-start gap-3">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+              checked={localDevelopment}
+              onChange={(event) => setLocalDevelopment(event.target.checked)}
+              aria-describedby="settings-development-help"
+            />
+            <span>
+              <span className="block text-sm font-medium text-ink-2">
+                Show development versions
+              </span>
+              <span
+                id="settings-development-help"
+                className="mt-1 block text-sm text-muted-foreground"
+              >
+                Adds Moodle&apos;s main branch to the versions you can install or upgrade to
+              </span>
+            </span>
+          </label>
         </div>
 
         {/* Footer */}

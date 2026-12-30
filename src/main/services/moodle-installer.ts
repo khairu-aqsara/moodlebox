@@ -278,7 +278,11 @@ export class MoodleInstaller {
   /**
    * Upgrade the database to the version of the code
    */
-  async upgrade(projectPath: string, onLog?: (log: string) => void): Promise<void> {
+  async upgrade(
+    projectPath: string,
+    onLog?: (log: string) => void,
+    allowUnstable = false
+  ): Promise<void> {
     const run = (script: string, ...args: string[]): Promise<void> =>
       this.dockerExec({
         container: 'moodle',
@@ -298,7 +302,9 @@ export class MoodleInstaller {
       })
 
     onLog?.('⏳ Upgrading Moodle...')
-    await run('upgrade.php', '--non-interactive')
+    // Without this option, Moodle refuses to upgrade to a development version.
+    const unstable = allowUnstable ? ['--allow-unstable'] : []
+    await run('upgrade.php', '--non-interactive', ...unstable)
     await run('purge_caches.php')
   }
 

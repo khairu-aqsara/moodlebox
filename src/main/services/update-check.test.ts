@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import type { MoodleBuild } from './moodle-build'
 import { cancelUpdateCheck, compareReleases, checkForUpdate, optional } from './update-check'
 
 vi.mock('electron-log', () => ({
@@ -61,6 +62,122 @@ describe('checkForUpdate', () => {
       switchesToGit: true
     })
     expect(resolveTag).toHaveBeenCalledWith(projectPath, ['5.3'], expect.any(AbortSignal))
+  })
+
+  describe('with development versions', () => {
+    const build = (version: number, day = String(version)): MoodleBuild => ({
+      version: Number(`${version}00`),
+      release: `6.0dev (Build: ${day})`
+    })
+    const installMain = async (version: number, release = '6.0dev'): Promise<void> => {
+      await install(release)
+      const file = join(projectPath, 'moodlecode', 'public', 'version.php')
+      await fs.writeFile(
+        file,
+        `<?php\n$version  = ${version}00.00;\n$release  = '${release} (Build: ${version})';\n`
+      )
+    }
+    const check = (
+      options: { installed: boolean; stable?: string[]; tag?: number; main?: number | Error },
+      tags: Record<string, string> = {}
+    ): ReturnType<typeof checkForUpdate> => {
+      const main = options.main ?? 20261215
+      return checkForUpdate(
+        projectPath,
+        dockerUp,
+        async () => tags,
+        readSite,
+        () => [],
+        {
+          version: 'main',
+          branch: 'main',
+          upgradeFrom: '4.4',
+          installed: options.installed,
+          stableFrom: () => (options.stable ?? []).map((version) => ({ version, lts: false }))
+        },
+        {
+          latest: async () => {
+            if (main instanceof Error) throw main
+            return { commit: 'abc', ...build(main) }
+          },
+          ofTag: async () => build(options.tag ?? 0)
+        }
+      )
+    }
+
+    it('offers a newer build to a site on main', async () => {
+      await installMain(20261208)
+      expect(await check({ installed: true })).toEqual({
+        status: 'available',
+        installed: '6.0dev (Build: 20261208)',
+        latest: '6.0dev (Build: 20261215)',
+        branch: 'main',
+        commit: 'abc',
+        snapshotBytes: 850_000_000,
+        switchesToGit: true
+      })
+    })
+
+    it('reports a site on the latest build as current', async () => {
+      await installMain(20261215)
+      expect(await check({ installed: true })).toEqual({
+        status: 'current',
+        installed: '6.0dev (Build: 20261215)',
+        latest: '6.0dev (Build: 20261215)',
+        branch: 'main'
+      })
+    })
+
+    it('offers a stable version first, because a newer build of main can close the way', async () => {
+      await installMain(20270412)
+      const options = { installed: true, stable: ['6.0'], tag: 20270419, main: 20270503 }
+      expect(await check(options, { '6.0': 'v6.0.0' })).toMatchObject({
+        status: 'current',
+        upgrades: {
+          versions: [
+            { version: '6.0', release: '6.0' },
+            { version: 'main', release: '6.0dev (Build: 20270503)', commit: 'abc' }
+          ]
+        }
+      })
+    })
+
+    it('does not offer a stable version that is older than the site', async () => {
+      // Right after a release, main carries a stable name for some time.
+      await installMain(20270426, '6.0+')
+      const options = { installed: true, stable: ['6.0'], tag: 20270419, main: 20270503 }
+      expect(await check(options, { '6.0': 'v6.0.0' })).toMatchObject({ status: 'available' })
+    })
+
+    it('reports that GitHub is unreachable', async () => {
+      await installMain(20261208)
+      const main = new Error('Failed to connect to GitHub: ENOTFOUND')
+      expect(await check({ installed: true, main })).toEqual({ status: 'unreachable' })
+    })
+
+    it('offers main to a site on the latest stable release', async () => {
+      await installMain(20261005, '5.3.2')
+      expect(await check({ installed: false }, { '5.3': 'v5.3.2' })).toMatchObject({
+        status: 'current',
+        branch: '5.3',
+        upgrades: {
+          versions: [{ version: 'main', release: '6.0dev (Build: 20261215)', commit: 'abc' }]
+        }
+      })
+    })
+
+    it.each([
+      ['a site that is too old', '4.3.9', {}],
+      ['a weekly build', '5.3.2+', {}],
+      ['a failed lookup', '5.3.2', { main: new Error('GitHub answered 500') }]
+    ])('does not offer main for %s', async (_case, release, options) => {
+      await installMain(20261005, release)
+      const branch = release.slice(0, 3)
+      const tags = { [branch]: `v${release.replace('+', '')}` }
+      const result = await check({ installed: false, ...options }, tags)
+      expect(result).toMatchObject({ status: 'current', branch })
+      expect(result).not.toHaveProperty('upgrades')
+    })
   })
 
   it('reports a weekly build with a newer point release, which cannot be updated', async () => {

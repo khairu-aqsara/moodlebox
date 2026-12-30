@@ -58,7 +58,8 @@ export interface ProgressInfo {
 
 export interface MoodleVersion {
   version: string
-  type: 'lts' | 'stable'
+  type: 'lts' | 'stable' | 'development'
+  branch?: string // Installed from this branch and not from a release tag
   download?: string // URL to download Moodle source (resolved at install time if absent)
   requirements: {
     php: string

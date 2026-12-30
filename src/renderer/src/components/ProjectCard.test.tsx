@@ -56,6 +56,20 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('ProjectCard version', () => {
+  it('marks a site on main as a development version', async () => {
+    getInstalledRelease.mockResolvedValue({ release: '6.0dev', buildDate: '2026-12-15' })
+    await show({ moodleVersion: 'main' })
+    expect(screen.getByText('Dev')).toBeTruthy()
+    expect(screen.getByText('6.0dev · built 15 Dec 2026')).toBeTruthy()
+  })
+
+  it('leaves the mark out for a stable site', async () => {
+    await show()
+    expect(screen.queryByText('Dev')).toBeNull()
+  })
+})
+
 describe('ProjectCard buttons', () => {
   it.each<[Project['status'], string[]]>([
     [

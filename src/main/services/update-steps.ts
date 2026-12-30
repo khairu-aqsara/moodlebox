@@ -1,4 +1,5 @@
 import log from 'electron-log'
+import { MAIN_VERSION } from '../constants'
 import { MoodleVersion, Project, ProgressInfo } from '../types'
 import { moveAddOns } from './add-on-mover'
 import { codeGit, extractCode, moodleImage, removeCode, saveCode } from './code-archive'
@@ -89,9 +90,13 @@ export function createUpdateSteps(
       await git.clearGitLock(path)
     },
     switchToGit: (tag) => git.switchToGit(path, tag, run),
+    installedBuild: async (branch) => {
+      const commit = await git.installedBuild(path, branch, run)
+      await git.keepBuild(path, commit, run)
+      return commit
+    },
     ensureTag: (tag) => git.ensureTag(path, tag, run),
-    editedFiles: (tag) => git.editedFiles(path, tag, run),
-    extraFiles: (tag) => git.extraFiles(path, tag, run),
+    compareCode: (ref) => git.compareCode(path, ref, run),
     blockingFiles: (from, to) => git.blockingFiles(path, from, to, run),
     alignWithTag: (tag) => git.alignWithTag(path, tag, run),
     currentCommit: () => git.currentCommit(path, run),
@@ -105,7 +110,8 @@ export function createUpdateSteps(
       const image = await codeImage()
       const runCodeGit = withIdleLimit(codeGit(image))
       const { save, deleted } = await git.codeChanges(path, runCodeGit)
-      await createSnapshot(path, { ...meta, deleted }, undefined, (archive) =>
+      const onMain = project.moodleVersion === MAIN_VERSION
+      await createSnapshot(path, { ...meta, onMain, deleted }, undefined, (archive) =>
         saveCode(path, image, save, archive)
       )
       // Only now, because the previous snapshot needs its own commit until it is replaced.
@@ -146,7 +152,7 @@ export function createUpdateSteps(
     },
     startContainers: () => lifecycle.startContainers(project, onStatus, onLog),
     composerInstall: () => installer.runComposerInstall(path, onLog, UPDATE_IDLE_TIMEOUT_MS),
-    upgrade: () => installer.upgrade(path, onLog),
+    upgrade: () => installer.upgrade(path, onLog, version?.type === 'development'),
     finishStart: () => lifecycle.finishStart(project, onStatus, onLog)
   }
 }

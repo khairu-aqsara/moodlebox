@@ -78,6 +78,20 @@
       },
       "composer": false,
       "hidden": true
+    },
+    {
+      "version": "main",
+      "upgradeFrom": "4.4",
+      "changelog": "https://moodledev.io/general/releases",
+      "type": "development",
+      "branch": "main",
+      "requirements": {
+        "php": "8.4",
+        "mysql": "8.4",
+        "postgres": "17"
+      },
+      "webroot": "public",
+      "composer": true
     }
   ]
 }

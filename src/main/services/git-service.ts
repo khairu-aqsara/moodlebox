@@ -90,6 +90,9 @@ export function siteGitArgs(gitArgs: string[], containerName: string): string[] 
   ]
 }
 
+/** Where a site's repository keeps the builds of a branch, which have no tag. */
+export const BUILDS = 'refs/moodledocks/build/'
+
 export function cloneArgs(tag: string): string[] {
   return [
     'clone',
@@ -161,6 +164,21 @@ export async function resolveLatestTag(
   const tag = (await resolveLatestTags(projectPath, [majorMinor], run))[majorMinor]
   if (!tag) throw new Error(`No stable release found for Moodle ${majorMinor} on GitHub`)
   return tag
+}
+
+/** The newest commit of a branch of Moodle. */
+export async function resolveBranch(
+  projectPath: string,
+  branch: string,
+  run: GitRunner = runGitInContainer
+): Promise<string> {
+  let output = ''
+  await run(projectPath, ['ls-remote', MOODLE_REPO, `refs/heads/${branch}`], (chunk, stream) => {
+    if (stream === 'stdout') output += chunk
+  })
+  const commit = /^[0-9a-f]{40}(?=\t)/m.exec(output)?.[0]
+  if (!commit) throw new Error(`Moodle's ${branch} branch was not found on GitHub`)
+  return commit
 }
 
 const PROGRESS_LINE =
@@ -261,16 +279,17 @@ export async function isCodePresent(projectPath: string): Promise<boolean> {
 }
 
 /**
- * Shallow-clones a Moodle tag into moodlecode/. The clone goes to moodlecode.partial/ first,
+ * Shallow-clones a Moodle tag or branch into moodlecode/. The clone goes to moodlecode.partial/ first,
  * so a failed clone never leaves a half-filled moodlecode/.
  */
 export async function cloneMoodle(
   projectPath: string,
-  tag: string,
+  ref: string,
   options: {
     run?: GitRunner
     onProgress?: (progress: GitProgress) => void
     onLog?: (line: string) => void
+    isBranch?: boolean
   } = {}
 ): Promise<void> {
   const run = options.run ?? runGitInContainer
@@ -294,7 +313,12 @@ export async function cloneMoodle(
   }
 
   try {
-    await run(projectPath, cloneArgs(tag), onOutput)
+    await run(projectPath, cloneArgs(ref), onOutput)
+    if (options.isBranch) {
+      // A branch moves on, so this remembers which build the site has.
+      const code = ['-C', '/project/moodlecode.partial']
+      await run(projectPath, [...code, 'update-ref', `${BUILDS}installed`, 'HEAD'])
+    }
   } catch (err) {
     await fs.rm(partial, { recursive: true, force: true })
     throw err
@@ -311,5 +335,5 @@ export async function cloneMoodle(
     }
   }
   await fs.rename(partial, target)
-  log.info(`Cloned Moodle ${tag} into ${target}`)
+  log.info(`Cloned Moodle ${ref} into ${target}`)
 }

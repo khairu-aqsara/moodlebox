@@ -4,6 +4,7 @@ import { AppSettings } from '../../../preload/index.d'
 interface SettingsState {
   theme: 'light' | 'dark'
   workspaceFolder: string
+  showDevelopmentVersions: boolean
   isLoading: boolean
   loadSettings: () => Promise<void>
   updateSettings: (updates: Partial<AppSettings>) => Promise<void>
@@ -13,6 +14,7 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   theme: 'dark',
   workspaceFolder: '',
+  showDevelopmentVersions: false,
   isLoading: false,
 
   loadSettings: async () => {
@@ -21,7 +23,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const settings = await window.api.settings.get()
       set({
         theme: settings.theme,
-        workspaceFolder: settings.workspaceFolder
+        workspaceFolder: settings.workspaceFolder,
+        showDevelopmentVersions: settings.showDevelopmentVersions === true
       })
     } catch {
       // Settings loading failed - use defaults
@@ -34,14 +37,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   updateSettings: async (updates: Partial<AppSettings>) => {
     const current = {
       theme: get().theme,
-      workspaceFolder: get().workspaceFolder
+      workspaceFolder: get().workspaceFolder,
+      showDevelopmentVersions: get().showDevelopmentVersions
     }
 
     try {
       const saved = await window.api.settings.update(updates)
       set({
         theme: saved.theme,
-        workspaceFolder: saved.workspaceFolder
+        workspaceFolder: saved.workspaceFolder,
+        showDevelopmentVersions: saved.showDevelopmentVersions === true
       })
     } catch {
       // Settings update failed - revert to previous state

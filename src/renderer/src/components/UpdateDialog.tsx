@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { formatDateTime, formatSize } from '../lib/format'
+import { MAIN_NOTE, MAIN_VERSION } from '../lib/version-manager'
 import type { Project, UpdateResult } from '../types'
 import { Button } from './ui/button'
 import {
@@ -78,6 +79,12 @@ function resultText(result: UpdateResult): string {
     case 'error':
       return 'The update failed. Select View Logs for details.'
     case 'current':
+      if (result.branch === MAIN_VERSION) {
+        // With a stable version on offer, there can be a newer build of main as well.
+        return result.installed === result.latest
+          ? `This site is on ${result.installed}, the latest build of main.`
+          : `This site is on ${result.installed}.`
+      }
       return `This site is on ${result.installed}, the latest ${result.branch} release.`
     case 'unreachable':
       return 'Could not reach GitHub. Check your internet connection and try again.'
@@ -151,7 +158,9 @@ export function UpdateDialog({
                   className="h-4 w-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
                   aria-hidden="true"
                 />
-                Checking for the latest Moodle {branch} release…
+                {project.moodleVersion === MAIN_VERSION
+                  ? 'Checking for the latest build of main…'
+                  : `Checking for the latest Moodle ${branch} release…`}
               </>
             )}
           </p>
@@ -168,11 +177,19 @@ export function UpdateDialog({
                       checked={version === target?.version}
                       onChange={() => setChosen(version)}
                     />
-                    Moodle {release}
+                    {version === MAIN_VERSION ? `Main: Moodle ${release}` : `Moodle ${release}`}
                     {lts && ' (LTS)'}
                   </label>
                 ))}
               </fieldset>
+              {target?.version === MAIN_VERSION && (
+                <p className="text-sm text-ink">
+                  {check?.status === 'current' && check.branch === MAIN_VERSION
+                    ? 'If you install this build, the site can no longer move to the stable ' +
+                      'versions in this list.'
+                    : MAIN_NOTE}
+                </p>
+              )}
               <p className="text-sm text-ink">{snapshotText('upgrade', upgrades.snapshotBytes)}</p>
               {check?.status === 'current' &&
                 check.branch.startsWith('4.') &&

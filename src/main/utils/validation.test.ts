@@ -349,6 +349,12 @@ describe('validateProjectId', () => {
 })
 
 describe('validateProjectCreate', () => {
+  it('accepts the main branch as a version, and no other branch', () => {
+    const project = { name: 'a', port: 8080, phpMyAdminPort: 8081, path: '/a' }
+    expect(validateProjectCreate({ ...project, moodleVersion: 'main' }).moodleVersion).toBe('main')
+    expect(() => validateProjectCreate({ ...project, moodleVersion: 'mine' })).toThrow('format')
+  })
+
   it('should accept valid project data', () => {
     const validProject = {
       name: 'Test Project',
@@ -500,6 +506,10 @@ describe('validateSettingsUpdate', () => {
       theme: 'dark'
     })
     expect(validateSettingsUpdate({})).toEqual({})
+    expect(validateSettingsUpdate({ showDevelopmentVersions: true })).toEqual({
+      showDevelopmentVersions: true
+    })
+    expect(() => validateSettingsUpdate({ showDevelopmentVersions: 'yes' })).toThrow()
   })
 
   it('should reject an invalid theme', () => {

@@ -14,6 +14,7 @@ import {
   FileText,
   Info
 } from 'lucide-react'
+import { MAIN_VERSION } from '../lib/version-manager'
 import { useProjectStore } from '../store/project-store'
 import { errorText } from '../lib/error-text'
 import { formatDate } from '../lib/format'
@@ -253,6 +254,14 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                 <span className="text-sm text-muted-foreground">
                   Moodle <span className="font-mono">{versionText}</span>
                 </span>
+                {project.moodleVersion === MAIN_VERSION && (
+                  <span
+                    title="Development version"
+                    className="rounded-key bg-signal-soft px-2 py-0.5 text-xs font-medium text-ink"
+                  >
+                    Dev
+                  </span>
+                )}
               </div>
 
               <dl className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
