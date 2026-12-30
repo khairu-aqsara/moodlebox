@@ -7,7 +7,10 @@ import { join } from 'path'
 import { promisify } from 'util'
 import { MOODLE_REPO, siteGitArgs, type GitRunner } from './git-service'
 import {
+  addOnFolders,
   alignWithTag,
+  leftoverFiles,
+  planMoves,
   blockingFiles,
   checkOut,
   clearGitLock,
@@ -228,6 +231,87 @@ describe('git steps of an update', () => {
       await fs.rm(outside, { recursive: true, force: true })
     }
   )
+})
+
+describe('add-ons', () => {
+  let path: string
+  beforeEach(async () => {
+    path = await fs.mkdtemp(join(tmpdir(), 'moodledocks-addons-'))
+    await fs.mkdir(join(path, 'moodlecode', 'local', 'mine'), { recursive: true })
+    await fs.writeFile(join(path, 'moodlecode', 'local', 'mine', 'version.php'), '')
+  })
+  afterEach(() => fs.rm(path, { recursive: true, force: true }))
+
+  it('plans to move everything that is not part of Moodle, except hidden files', async () => {
+    const git = fakeGit({
+      'ls-files': 'local/mine/\0theme/boost/pix/logo.png\0.claude/\0',
+      diff: 'public/index.php\0public/local/readme.txt\0'
+    })
+    expect(await planMoves(path, 'v4.5.17', 'v5.1.10', git.run)).toEqual({
+      moves: ['local/mine', 'theme/boost/pix/logo.png'],
+      conflicts: []
+    })
+    // Not --exclude-standard: people list their add-ons in .git/info/exclude
+    expect(git.commands[0]).toBe(
+      'ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z'
+    )
+  })
+
+  it.each([
+    ['an add-on that is part of Moodle now', 'mod/board/', 'public/mod/board/lib.php'],
+    ["the site's own public folder", 'public/', 'public/index.php'],
+    ['a file inside its own public folder', 'public/x.php', 'public/index.php']
+  ])('reports %s instead of moving it', async (_case, own, added) => {
+    const git = fakeGit({ 'ls-files': `${own}\0`, diff: `${added}\0` })
+    const { moves, conflicts } = await planMoves(path, 'v4.5.17', 'v5.1.10', git.run)
+    expect(moves).toEqual([])
+    expect(conflicts).toEqual([own.replace(/\/$/, '')])
+  })
+
+  const removed =
+    'D\0mod/chat/version.php\0D\0mod/page/version.php\0D\0blocks/gone/version.php\0' +
+    'D\0auth/cas/version.php\0D\0mod/quiz/report/x/version.php\0A\0public/mod/page/version.php\0'
+
+  it('finds files in activities and blocks that the new version removes', async () => {
+    const git = fakeGit({ diff: removed, 'ls-files': 'mod/chat/lang/ja/chat.php\0' })
+    expect(await leftoverFiles(path, 'v4.5.17', 'v5.1.10', true, git.run)).toEqual([
+      'mod/chat/lang/ja/chat.php'
+    ])
+    // Ignored files stay behind in the old layout, where Moodle doesn't look
+    expect(git.commands[1]).toBe(
+      'ls-files --others --exclude-per-directory=.gitignore -z -- mod/chat blocks/gone'
+    )
+  })
+
+  it('also finds ignored files, such as .DS_Store, when the layout stays the same', async () => {
+    const git = fakeGit({
+      diff: 'D\0public/blocks/gone/version.php\0',
+      'ls-files': 'public/blocks/gone/.DS_Store\0'
+    })
+    expect(await leftoverFiles(path, 'v5.1.10', 'v5.3.2', false, git.run)).toEqual([
+      'public/blocks/gone/.DS_Store'
+    ])
+    expect(git.commands[1]).toBe('ls-files --others -z -- public/blocks/gone')
+  })
+
+  it('looks for nothing when no activity or block is removed', async () => {
+    const git = fakeGit({ diff: 'A\0public/mod/new/version.php\0' })
+    expect(await leftoverFiles(path, 'v5.1.10', 'v5.2.6', false, git.run)).toEqual([])
+    expect(git.commands).toHaveLength(1)
+  })
+
+  it("leaves the user's files next to config.php, which can load them", async () => {
+    const git = fakeGit({ 'ls-files': 'config-local.php\0notes/\0local/mine/\0' })
+    expect(await planMoves(path, 'v4.5.17', 'v5.1.10', git.run)).toEqual({
+      moves: ['local/mine'],
+      conflicts: []
+    })
+  })
+
+  it('names the folders that are add-ons', async () => {
+    const git = fakeGit({ 'ls-files': 'local/mine/\0notes/\0a.txt\0' })
+    expect(await addOnFolders(path, git.run)).toEqual(['local/mine'])
+  })
 })
 
 describe('with real git', () => {

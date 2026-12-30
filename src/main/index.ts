@@ -5,7 +5,7 @@ import icon from '../../build/icon.png?asset'
 import { ProjectService } from './services/project-service'
 import { SettingsService } from './services/settings-service'
 import { readInstalledRelease } from './services/installed-release'
-import { cancelUpdateCheck, checkForUpdate } from './services/update-check'
+import { cancelUpdateCheck } from './services/update-check'
 import log from 'electron-log'
 import { verifyAssets } from './utils/asset-path'
 import {
@@ -265,11 +265,7 @@ function setupIPCHandlers(): void {
 
   // Latest point release for the project's Moodle version (read-only)
   ipcMain.handle('projects:checkForUpdate', async (_, id: unknown) => {
-    const project = projectService.getProject(validateProjectId(id))
-    if (!project) {
-      throw new Error('Project not found')
-    }
-    return await checkForUpdate(project.path, () => projectService.checkDocker())
+    return await projectService.checkForUpdate(validateProjectId(id))
   })
 
   ipcMain.handle('projects:cancelUpdateCheck', async (_, id: unknown) => {
@@ -277,13 +273,16 @@ function setupIPCHandlers(): void {
     if (project) await cancelUpdateCheck(project.path)
   })
 
-  // Update to the latest point release. The main process looks the release up itself.
-  ipcMain.handle('projects:update', async (event, id: unknown) => {
+  // Update to the latest point release, or to a newer version. The main process looks the
+  // release up itself, and checks that the version is one it offers.
+  ipcMain.handle('projects:update', async (event, id: unknown, version: unknown) => {
     const validatedId = validateProjectId(id)
-    return await projectService.updateSite(validatedId, (log) => {
+    if (version !== undefined && typeof version !== 'string') throw new Error('Invalid version')
+    const sendLog = (log: string): void => {
       // The update carries on when the window is closed.
       if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
-    })
+    }
+    return await projectService.updateSite(validatedId, sendLog, version)
   })
 
   ipcMain.handle('projects:clearUpdateResult', (_, id: unknown) => {

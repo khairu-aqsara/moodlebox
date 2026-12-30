@@ -113,24 +113,35 @@ export async function blockingFiles(
     else removed.add(fields[i + 1].toLowerCase())
   }
   const blocking = new Set<string>()
+  const known = new Map<string, boolean>()
   for (const file of added) {
-    const found = await inTheWay(join(path, 'moodlecode'), file)
+    const found = await inTheWay(join(path, 'moodlecode'), file, known)
     if (found && !removed.has(found.toLowerCase())) blocking.add(found)
   }
   return [...blocking]
 }
 
 /** The file itself, or the first part of its path that exists and isn't a folder. */
-async function inTheWay(root: string, file: string): Promise<string | undefined> {
+async function inTheWay(
+  root: string,
+  file: string,
+  known: Map<string, boolean>
+): Promise<string | undefined> {
   const parts = file.split('/')
   for (let length = 1; length <= parts.length; length++) {
     const part = parts.slice(0, length).join('/')
+    // A new version can add tens of thousands of files in the same folders.
+    const isFolder = known.get(part)
+    if (isFolder === false) return undefined
+    if (isFolder) continue
     try {
       const stats = await fs.lstat(join(root, part))
       if (length === parts.length || !stats.isDirectory()) return part
+      known.set(part, true)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      known.set(part, false)
+      return undefined
     }
   }
   return undefined
@@ -161,6 +172,92 @@ export async function checkOut(
 ): Promise<void> {
   const force = options.force ? ['--force'] : []
   await (options.run ?? runSiteGit)(path, ['checkout', '--quiet', '--detach', ...force, ref])
+}
+
+/** Everything in the code folder that isn't in git: add-ons and other files of the user. */
+async function ownFiles(path: string, run: GitRunner): Promise<string[]> {
+  const options = ['--others', '--directory', '--no-empty-directory']
+  // Only Moodle's own ignore file counts: people list their add-ons in .git/info/exclude.
+  const args = ['ls-files', ...options, '--exclude-per-directory=.gitignore', '-z']
+  return (await gitOutput(path, args, run))
+    .split('\0')
+    .filter((file) => file && !file.startsWith('.'))
+    .map((file) => file.replace(/\/$/, ''))
+}
+
+/** The site's own folders that are Moodle add-ons. */
+export async function addOnFolders(path: string, run: GitRunner = runSiteGit): Promise<string[]> {
+  const found: string[] = []
+  for (const folder of await ownFiles(path, run)) {
+    const isAddOn = await fs.access(join(path, 'moodlecode', folder, 'version.php')).then(
+      () => true,
+      () => false
+    )
+    if (isAddOn) found.push(folder)
+  }
+  return found
+}
+
+/**
+ * Moodle 5.1 moved its code into the folder public/. Git moves the core files, and this lists
+ * the site's own files, which have to move with them. A conflict is something that Moodle
+ * itself now has in the new place. Files and folders next to config.php stay: they are never
+ * add-ons, and config.php can load them.
+ */
+export async function planMoves(
+  path: string,
+  from: string,
+  to: string,
+  run: GitRunner = runSiteGit
+): Promise<{ moves: string[]; conflicts: string[] }> {
+  const own = await ownFiles(path, run)
+  const options = ['--no-ext-diff', '--no-renames', '--name-only', '--diff-filter=A', '-z']
+  const added = new Set<string>()
+  for (const file of (await gitOutput(path, ['diff', ...options, from, to, '--'], run)).split(
+    '\0'
+  )) {
+    // The file and all its folders
+    for (let end = file.length; end > 0; end = file.lastIndexOf('/', end - 1)) {
+      added.add(file.slice(0, end))
+    }
+  }
+  const isConflict = (file: string): boolean =>
+    file === 'public' || file.startsWith('public/') || added.has(`public/${file}`)
+  return {
+    moves: own.filter((file) => file.includes('/') && !isConflict(file)),
+    conflicts: own.filter(isConflict)
+  }
+}
+
+/**
+ * The site's own files in activities and blocks that the new release no longer has. They would
+ * keep the folder in place, and Moodle stops at an activity or block without a version.php.
+ */
+export async function leftoverFiles(
+  path: string,
+  from: string,
+  to: string,
+  newLayout: boolean,
+  run: GitRunner = runSiteGit
+): Promise<string[]> {
+  const options = ['--no-ext-diff', '--no-renames', '--name-status', '--diff-filter=AD', '-z']
+  const fields = (await gitOutput(path, ['diff', ...options, from, to, '--'], run)).split('\0')
+  const added = new Set<string>()
+  const removed: string[] = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] === 'A') added.add(fields[i + 1])
+    else if (/^(public\/)?(mod|blocks)\/[^/]+\/version\.php$/.test(fields[i + 1])) {
+      removed.push(fields[i + 1])
+    }
+  }
+  const folders = removed
+    .filter((file) => !(newLayout && added.has(`public/${file}`)))
+    .map((file) => file.replace(/\/version\.php$/, ''))
+  if (folders.length === 0) return []
+  // Ignored files don't move to the new layout, and Moodle no longer looks in the old one.
+  const ignore = newLayout ? ['--exclude-per-directory=.gitignore'] : []
+  const args = ['ls-files', '--others', ...ignore, '-z', '--', ...folders]
+  return (await gitOutput(path, args, run)).split('\0').filter(Boolean)
 }
 
 /** Git refuses to work while the lock file of a command that was cut off is still there. */

@@ -41,6 +41,8 @@ describe('site snapshots', () => {
     await write('mysql_data/ibdata1', 'database 1')
     await fs.symlink('/var/run/mysqld/mysqld.sock', join(path, 'mysql_data', 'mysql.sock'))
     await write('docker-compose.yml', 'compose 1')
+    await write('config/apache.conf', 'apache 1')
+    await write('config/certs/own.pem', 'own 1')
     await write('moodlecode/vendor/autoload.php', 'vendor 1')
     await write('moodlecode/version.php', 'code')
   })
@@ -121,6 +123,30 @@ describe('site snapshots', () => {
     expect(await read('docker-compose.yml')).toBe('compose 1')
   })
 
+  it('puts the config files back without a gap, before the large folders', async () => {
+    await createSnapshot(path, meta, run)
+    await write('config/apache.conf', 'apache 2')
+    await write('config/certs/own.pem', 'own 2')
+    await restoreSnapshot(path, async (cwd, script) => {
+      // Git runs in a container that needs these files, and a cut-off restore needs git again.
+      expect(script).not.toMatch(/rm -rf config$/m)
+      expect(script.indexOf('config.partial')).toBeLessThan(script.indexOf('rm -rf moodledata'))
+      return run(cwd, script)
+    })
+    expect(await read('config/apache.conf')).toBe('apache 1')
+    expect(await read('config/certs/own.pem')).toBe('own 1')
+    await missing('config.partial')
+  })
+
+  it('saves and restores an old site, which has no config folder', async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await createSnapshot(path, meta, run)
+    await write('mysql_data/ibdata1', 'upgraded')
+    await restoreSnapshot(path, run)
+    expect(await read('mysql_data/ibdata1')).toBe('database 1')
+    await missing('config')
+  })
+
   it('removes Composer files that the site did not have before', async () => {
     await fs.rm(join(path, 'moodlecode/vendor'), { recursive: true })
     await createSnapshot(path, meta, run)
@@ -148,7 +174,7 @@ describe('checkFolders', () => {
   let path: string
   beforeEach(async () => {
     path = await fs.mkdtemp(join(tmpdir(), 'moodledocks-folders-'))
-    for (const folder of ['moodlecode', 'moodledata', 'mysql_data']) {
+    for (const folder of ['moodlecode', 'moodledata', 'mysql_data', 'config']) {
       await fs.mkdir(join(path, folder))
     }
   })
@@ -160,7 +186,12 @@ describe('checkFolders', () => {
     await checkFolders(path)
   })
 
-  it.each(['moodledata', 'mysql_data', 'moodlecode', 'moodlecode/vendor'])(
+  it('accepts a site from an old MoodleDocks, which has no config folder', async () => {
+    await fs.rm(join(path, 'config'), { recursive: true })
+    await checkFolders(path)
+  })
+
+  it.each(['moodledata', 'mysql_data', 'config', 'moodlecode', 'moodlecode/vendor'])(
     'refuses a site whose %s is a link, because a snapshot would miss its files',
     async (folder) => {
       await fs.rm(join(path, folder), { recursive: true, force: true })

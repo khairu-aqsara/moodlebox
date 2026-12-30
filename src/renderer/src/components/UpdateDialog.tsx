@@ -16,7 +16,8 @@ interface UpdateDialogProps {
   installedRelease?: string
   /** How an update ended. Without it, the dialog checks for updates. */
   outcome?: UpdateResult
-  onUpdate: () => void
+  /** Without a version, the site goes to the latest point release of its own version. */
+  onUpdate: (version?: string) => void
   onClose: () => void
 }
 
@@ -27,14 +28,27 @@ function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1e6))} MB`
 }
 
+const snapshotText = (action: 'update' | 'upgrade', bytes?: number): string =>
+  `The site will be unavailable during the ${action}. MoodleDocks saves a snapshot first ` +
+  `${bytes ? `(${formatSize(bytes)}) ` : ''}and restores it if the ${action} fails.`
+
+function FileList({ files }: { files: string[] }): React.JSX.Element {
+  return (
+    <ul className="font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
+      {files.slice(0, LISTED_FILES).map((file) => (
+        <li key={file}>{file}</li>
+      ))}
+      {files.length > LISTED_FILES && <li>and {files.length - LISTED_FILES} more</li>}
+    </ul>
+  )
+}
+
 function resultText(result: UpdateResult): string {
   switch (result.status) {
     case 'available':
       return (
         `Moodle ${result.latest} is available. This site is on ${result.installed}. ` +
-        'The site will be unavailable during the update. MoodleDocks saves a snapshot first ' +
-        `${result.snapshotBytes ? `(${formatSize(result.snapshotBytes)}) ` : ''}` +
-        'and restores it if the update fails.'
+        snapshotText('update', result.snapshotBytes)
       )
     case 'weekly':
       return (
@@ -53,8 +67,8 @@ function resultText(result: UpdateResult): string {
       )
     case 'blocked':
       return (
-        `This site has files with the same names as new files in Moodle ${result.latest}, so the ` +
-        'update has stopped. Move or delete these files and try again:'
+        `Some files in this site are in the way of Moodle ${result.latest}, so the update has ` +
+        'stopped. Move or delete these files and try again:'
       )
     case 'restored':
       return (
@@ -89,6 +103,13 @@ export function UpdateDialog({
   const [check, setCheck] = useState<UpdateResult>()
   const result = outcome ?? check
   const showsOutcome = outcome !== undefined
+  // Only a fresh check offers versions; an outcome can be old by the time it is read.
+  const upgrades = check?.status === 'current' && !showsOutcome ? check.upgrades : undefined
+  const [chosen, setChosen] = useState<string>()
+  const target =
+    upgrades?.versions.find(({ version }) => version === chosen) ?? upgrades?.versions[0]
+  const switchesToGit =
+    upgrades?.switchesToGit || (result?.status === 'available' && result.switchesToGit)
   const branch = /^\d+\.\d+/.exec(installedRelease ?? project.moodleVersion)?.[0] ?? ''
 
   useEffect(() => {
@@ -119,41 +140,79 @@ export function UpdateDialog({
           <DialogTitle>Check for updates</DialogTitle>
           <DialogDescription>{project.name}</DialogDescription>
         </DialogHeader>
-        <p
-          role="status"
-          className="flex items-center gap-3 text-sm text-ink [overflow-wrap:anywhere]"
-        >
-          {result ? (
-            resultText(result)
-          ) : (
+        {/* Scrolls in a small window, so the buttons stay in view */}
+        <div className="-mx-1 min-h-0 space-y-4 overflow-y-auto px-1">
+          <p
+            role="status"
+            className="flex items-center gap-3 text-sm text-ink [overflow-wrap:anywhere]"
+          >
+            {result ? (
+              resultText(result) + (upgrades ? ' You can upgrade it to a newer version:' : '')
+            ) : (
+              <>
+                <RefreshCw
+                  className="h-4 w-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                Checking for the latest Moodle {branch} release…
+              </>
+            )}
+          </p>
+          {upgrades && (
             <>
-              <RefreshCw
-                className="h-4 w-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-              Checking for the latest Moodle {branch} release…
+              <fieldset className="space-y-2">
+                <legend className="sr-only">Newer versions</legend>
+                {upgrades.versions.map(({ version, release, lts }) => (
+                  <label key={version} className="flex items-center gap-3 text-sm text-ink">
+                    <input
+                      type="radio"
+                      name="version"
+                      className="h-4 w-4 accent-primary"
+                      checked={version === target?.version}
+                      onChange={() => setChosen(version)}
+                    />
+                    Moodle {release}
+                    {lts && ' (LTS)'}
+                  </label>
+                ))}
+              </fieldset>
+              <p className="text-sm text-ink">{snapshotText('upgrade', upgrades.snapshotBytes)}</p>
+              {check?.status === 'current' && check.branch.startsWith('4.') && (
+                <p className="text-sm text-ink">
+                  Moodle 5.0 removed the Chat and Survey activities. The upgrade deletes these
+                  activities and their data from your courses.
+                </p>
+              )}
+              {upgrades.addOns === undefined && (
+                <p className="text-sm text-ink">
+                  If you installed add-ons, check that they support the new version. They can stop
+                  the upgrade.
+                </p>
+              )}
+              {!!upgrades.addOns?.length && (
+                <>
+                  <p className="text-sm text-ink">
+                    Check that these add-ons support the new version. They can stop the upgrade:
+                  </p>
+                  <FileList files={upgrades.addOns} />
+                </>
+              )}
             </>
           )}
-        </p>
-        {result?.status === 'available' && result.switchesToGit && (
-          <p className="text-sm text-ink">
-            This site was installed from a ZIP file. The update also switches its code to git, and
-            your files stay as they are.
-          </p>
-        )}
-        {result && 'files' in result && (
-          <ul className="font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
-            {result.files.slice(0, LISTED_FILES).map((file) => (
-              <li key={file}>{file}</li>
-            ))}
-            {result.files.length > LISTED_FILES && (
-              <li>and {result.files.length - LISTED_FILES} more</li>
-            )}
-          </ul>
-        )}
+          {switchesToGit && (
+            <p className="text-sm text-ink">
+              This site was installed from a ZIP file. The {upgrades ? 'upgrade' : 'update'} also
+              switches its code to git, and your files stay as they are.
+            </p>
+          )}
+          {result && 'files' in result && <FileList files={result.files} />}
+        </div>
         <DialogFooter>
           {result?.status === 'available' && (
-            <Button onClick={onUpdate}>Update to {result.latest}</Button>
+            <Button onClick={() => onUpdate()}>Update to {result.latest}</Button>
+          )}
+          {target && (
+            <Button onClick={() => onUpdate(target.version)}>Upgrade to {target.release}</Button>
           )}
           <Button variant="outline" onClick={onClose}>
             Close

@@ -154,10 +154,13 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
     runAction('delete', () => deleteProject(project.id))
   }, [runAction, deleteProject, project.id])
 
-  const handleUpdate = useCallback((): void => {
-    setUpdateDialogOpen(false)
-    runAction('update', () => updateSite(project.id))
-  }, [runAction, updateSite, project.id])
+  const handleUpdate = useCallback(
+    (version?: string): void => {
+      setUpdateDialogOpen(false)
+      runAction('update', () => updateSite(project.id, version))
+    },
+    [runAction, updateSite, project.id]
+  )
 
   const handleOpenFolder = useCallback((): void => {
     openFolder(project.id)

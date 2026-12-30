@@ -1,19 +1,32 @@
 import log from 'electron-log'
 import { readInstalledRelease } from './installed-release'
-import { resolveLatestTag, runGitInContainer, runSiteGit } from './git-service'
-import { isGitSite } from './git-update'
-import { runProjectShell, snapshotSize, type ShellRunner } from './snapshot'
+import { resolveLatestTags, runGitInContainer, runSiteGit } from './git-service'
+import { addOnFolders, isGitSite } from './git-update'
+import { runProjectShell, snapshotSize } from './snapshot'
 
 /** What the user should know before starting the update. */
 interface SiteDetails {
   /** Unknown when a large site takes too long to measure */
   snapshotBytes?: number
   switchesToGit: boolean
+  /** For an upgrade: the site's add-on folders, unless they could not be listed */
+  addOns?: string[]
+}
+
+/** The newer versions for a site on the highest point release of its own version. */
+export interface Upgrades extends SiteDetails {
+  versions: { version: string; release: string; lts: boolean }[]
 }
 
 export type UpdateCheck =
   | ({ status: 'available'; installed: string; latest: string; branch: string } & SiteDetails)
-  | { status: 'current'; installed: string; latest: string; branch: string }
+  | {
+      status: 'current'
+      installed: string
+      latest: string
+      branch: string
+      upgrades?: Upgrades
+    }
   | { status: 'weekly'; installed: string }
   | { status: 'no-docker' | 'unreachable' }
   | { status: 'failed'; message: string }
@@ -43,40 +56,58 @@ const CANCELLED = 'The check was cancelled.'
 /** Long enough for a slow connection; a check normally takes a second or two. */
 const CHECK_TIMEOUT_SECONDS = 60
 
-type TagResolver = (projectPath: string, majorMinor: string, signal: AbortSignal) => Promise<string>
+type TagResolver = (
+  projectPath: string,
+  versions: string[],
+  signal: AbortSignal
+) => Promise<Record<string, string>>
 
-const resolveTagWithLimits: TagResolver = (projectPath, majorMinor, signal) =>
-  resolveLatestTag(projectPath, majorMinor, (path, args, onOutput) =>
+const resolveTagsWithLimits: TagResolver = (projectPath, versions, signal) =>
+  resolveLatestTags(projectPath, versions, (path, args, onOutput) =>
     runGitInContainer(path, args, onOutput, signal)
   )
 
-type SiteReader = (projectPath: string, signal: AbortSignal) => Promise<SiteDetails>
+type SiteReader = (
+  projectPath: string,
+  signal: AbortSignal,
+  withAddOns: boolean
+) => Promise<SiteDetails>
 
-const SIZE_TIMEOUT_MS = 20_000
+/** The versions that a site on this branch and release can be upgraded to, in order. */
+type NewerVersions = (branch: string, installed: string) => { version: string; lts: boolean }[]
 
-/** The size is only information, so a site that is slow to measure can still be updated. */
-export async function measuredSize(
+const DETAILS_TIMEOUT_MS = 20_000
+
+/** Details are only information, so a site that is slow to read can still be updated. */
+export async function optional<T>(
   projectPath: string,
   timeoutMs: number,
-  run: ShellRunner
-): Promise<number | undefined> {
-  const limit = AbortSignal.timeout(timeoutMs)
+  read: (limit: AbortSignal) => Promise<T>
+): Promise<T | undefined> {
   try {
-    return await snapshotSize(projectPath, (path, script) => run(path, script, limit))
+    return await read(AbortSignal.timeout(timeoutMs))
   } catch (error) {
-    log.warn(`Could not measure ${projectPath}: ${error}`)
+    log.warn(`Could not read the details of ${projectPath}: ${error}`)
     return undefined
   }
 }
 
-const readSiteDetails: SiteReader = async (projectPath, signal) => {
+const readSiteDetails: SiteReader = async (projectPath, signal, withAddOns) => {
   const [snapshotBytes, isGit] = await Promise.all([
-    measuredSize(projectPath, SIZE_TIMEOUT_MS, (path, script, limit) =>
-      runProjectShell(path, script, limit ? AbortSignal.any([signal, limit]) : signal)
+    optional(projectPath, DETAILS_TIMEOUT_MS, (limit) =>
+      snapshotSize(projectPath, (path, script) =>
+        runProjectShell(path, script, AbortSignal.any([signal, limit]))
+      )
     ),
     isGitSite(projectPath, (path, args, onOutput) => runSiteGit(path, args, onOutput, signal))
   ])
-  return { snapshotBytes, switchesToGit: !isGit }
+  if (!isGit || !withAddOns) return { snapshotBytes, switchesToGit: !isGit }
+  const addOns = await optional(projectPath, DETAILS_TIMEOUT_MS, (limit) =>
+    addOnFolders(projectPath, (path, args, onOutput) =>
+      runSiteGit(path, args, onOutput, AbortSignal.any([signal, limit]))
+    )
+  )
+  return { snapshotBytes, switchesToGit: false, addOns }
 }
 
 // git starts every HTTPS failure with "unable to access", also certificate and server errors,
@@ -104,14 +135,15 @@ export async function cancelUpdateCheck(projectPath: string): Promise<void> {
 export async function checkForUpdate(
   projectPath: string,
   isDockerRunning: () => Promise<boolean>,
-  resolveTag: TagResolver = resolveTagWithLimits,
-  readSite: SiteReader = readSiteDetails
+  resolveTags: TagResolver = resolveTagsWithLimits,
+  readSite: SiteReader = readSiteDetails,
+  newer: NewerVersions = () => []
 ): Promise<UpdateCheck> {
   const previous = runningChecks.get(projectPath)
   previous?.cancel()
   const controller = new AbortController()
   const done = Promise.resolve(previous?.done).then(() =>
-    runCheck(projectPath, isDockerRunning, resolveTag, readSite, controller.signal)
+    runCheck(projectPath, isDockerRunning, resolveTags, readSite, newer, controller.signal)
   )
   const check = { cancel: () => controller.abort(), done }
   runningChecks.set(projectPath, check)
@@ -125,8 +157,9 @@ export async function checkForUpdate(
 async function runCheck(
   projectPath: string,
   isDockerRunning: () => Promise<boolean>,
-  resolveTag: TagResolver,
+  resolveTags: TagResolver,
   readSite: SiteReader,
+  newer: NewerVersions,
   cancelled: AbortSignal
 ): Promise<UpdateCheck> {
   const timedOut = AbortSignal.timeout(CHECK_TIMEOUT_SECONDS * 1000)
@@ -146,11 +179,27 @@ async function runCheck(
     if (!(await isDockerRunning())) return { status: 'no-docker' }
     if (cancelled.aborted) return { status: 'failed', message: CANCELLED }
 
-    const { latest, updateAvailable } = compareReleases(
-      installed,
-      await resolveTag(projectPath, branch, signal)
-    )
-    if (!updateAvailable) return { status: 'current', installed, latest, branch }
+    // A weekly build has no tag to upgrade from.
+    const targets = installed.endsWith('+') ? [] : newer(branch, installed)
+    const versions = [branch, ...targets.map(({ version }) => version)]
+    const tags = await resolveTags(projectPath, versions, signal)
+    if (!tags[branch]) throw new Error(`No stable release found for Moodle ${branch} on GitHub`)
+    const { latest, updateAvailable } = compareReleases(installed, tags[branch])
+    if (!updateAvailable) {
+      const current = { status: 'current' as const, installed, latest, branch }
+      const released = targets.filter(({ version }) => tags[version])
+      if (released.length === 0) return current
+      const upgrades = {
+        versions: released.map(({ version, lts }) => ({
+          version,
+          release: compareReleases(version, tags[version]).latest,
+          lts
+        })),
+        ...(await readSite(projectPath, signal, true))
+      }
+      cancelled.throwIfAborted()
+      return { ...current, upgrades }
+    }
     // A weekly build has no tag, so there is no release to compare its code with.
     if (installed.endsWith('+')) return { status: 'weekly', installed }
     return {
@@ -158,7 +207,7 @@ async function runCheck(
       installed,
       latest,
       branch,
-      ...(await readSite(projectPath, signal))
+      ...(await readSite(projectPath, signal, false))
     }
   } catch (error) {
     if (cancelled.aborted) return { status: 'failed', message: CANCELLED }

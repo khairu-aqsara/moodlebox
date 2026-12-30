@@ -52,6 +52,12 @@ describe('updateSite', () => {
         return value as T
       }
     steps = {
+      planMoves: record('planMoves', { moves: ['local/mine'], conflicts: [] as string[] }),
+      moveAddOns: record('moveAddOns'),
+      prepareVersion: record('prepareVersion'),
+      changeVersion: record('changeVersion'),
+      startDatabase: record('startDatabase'),
+      leftoverFiles: record('leftoverFiles', [] as string[]),
       checkFolders: record('checkFolders'),
       alignWithTag: record('alignWithTag'),
       isGitSite: record('isGitSite', true),
@@ -137,6 +143,105 @@ describe('updateSite', () => {
       files: ['public/index.php']
     })
     expect(calls).not.toContain('stop')
+  })
+
+  describe('to a newer version', () => {
+    beforeEach(() => {
+      request = { ...request, from: '4.5.17', to: '5.1.10', newVersion: true, newLayout: true }
+    })
+
+    it('downloads the images first, then moves add-ons and changes the site files', async () => {
+      expect(await updateSite(request, steps)).toEqual({ status: 'updated' })
+      const order = calls.map((call) => call.split(' ')[0])
+      expect(order.indexOf('prepareVersion')).toBeLessThan(order.indexOf('stop'))
+      expect(order.slice(order.indexOf('checkOut'), order.indexOf('startContainers'))).toEqual([
+        'checkOut',
+        'moveAddOns',
+        'changeVersion',
+        'startDatabase'
+      ])
+      expect(calls).toContain('moveAddOns local/mine true')
+    })
+
+    it('leaves add-ons where they are when the layout stays the same', async () => {
+      await updateSite({ ...request, newLayout: false }, steps)
+      expect(calls.join()).not.toMatch(/planMoves|moveAddOns/)
+      expect(calls).toContain('changeVersion')
+    })
+
+    it('stops at an add-on that is part of Moodle now, while the site keeps running', async () => {
+      steps.planMoves = async () => ({ moves: [], conflicts: ['mod/board'] })
+      expect(await updateSite(request, steps)).toEqual({
+        status: 'blocked',
+        latest: '5.1.10',
+        files: ['mod/board']
+      })
+      expect(calls).not.toContain('stop')
+    })
+
+    it('starts the database of a stopped site first, so MySQL can close its data cleanly', async () => {
+      await updateSite({ ...request, wasRunning: false }, steps)
+      const order = calls.map((call) => call.split(' ')[0])
+      const stop = order.indexOf('stop')
+      expect(order.slice(stop - 1, stop + 2)).toEqual(['startDatabase', 'stop', 'createSnapshot'])
+    })
+
+    it('does not start the database of a running site twice', async () => {
+      await updateSite({ ...request, wasRunning: true }, steps)
+      expect(calls.filter((call) => call === 'startDatabase')).toHaveLength(1)
+    })
+
+    it('stops the database again when a stopped site cannot be upgraded', async () => {
+      failAt('startDatabase')
+      const result = await updateSite({ ...request, wasRunning: false }, steps)
+      expect(result).toMatchObject({ status: 'not-started' })
+      expect(calls.at(-1)).toBe('stop')
+      expect(calls.join()).not.toMatch(/createSnapshot|startContainers/)
+    })
+
+    it('stops at files that keep the folder of a removed activity in place', async () => {
+      steps.leftoverFiles = async () => ['mod/chat/lang/ja/chat.php']
+      expect(await updateSite(request, steps)).toEqual({
+        status: 'blocked',
+        latest: '5.1.10',
+        files: ['mod/chat/lang/ja/chat.php']
+      })
+      expect(calls).not.toContain('stop')
+    })
+
+    it.each(['prepareVersion', 'planMoves', 'leftoverFiles'] as const)(
+      'leaves the site alone when %s fails',
+      async (s) => {
+        failAt(s)
+        expect(await updateSite(request, steps)).toMatchObject({ status: 'not-started' })
+        expect(calls).not.toContain('stop')
+      }
+    )
+
+    it.each([
+      'moveAddOns',
+      'changeVersion',
+      'startDatabase',
+      'startContainers',
+      'upgrade'
+    ] as const)(
+      'puts the old code, the add-ons and then the data back when %s fails',
+      async (step) => {
+        failAt(step)
+        expect(await updateSite(request, steps)).toMatchObject({ status: 'restored' })
+        const back = calls.lastIndexOf('moveAddOns local/mine false')
+        expect(back).toBeGreaterThan(calls.indexOf('checkOut oldcommit true'))
+        expect(back).toBeLessThan(calls.indexOf('restoreSnapshot'))
+      }
+    )
+
+    it('moves the add-ons back after the app was closed in the middle', async () => {
+      await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+      const file = join(path, '.moodledocks', 'update.json')
+      await fs.writeFile(file, '{"from":"4.5.17","to":"5.1.10","moves":["local/mine"]}')
+      await restoreInterrupted(request, steps)
+      expect(calls).toContain('moveAddOns local/mine false')
+    })
   })
 
   it('leaves a site alone that never finished its installation', async () => {
@@ -236,7 +341,7 @@ describe('updateSite', () => {
       'The update failed and the site could not be restored. Its snapshot is safe in the ' +
         ".snapshot folder inside the site's folder. Select Retry to try again."
     )
-    expect(await interruptedUpdate(path)).toEqual({ from: '5.3.1', to: '5.3.2' })
+    expect(await interruptedUpdate(path)).toMatchObject({ from: '5.3.1', to: '5.3.2' })
     calls.length = 0
     await restoreInterrupted(request, steps)
     expect(calls).toEqual([

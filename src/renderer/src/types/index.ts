@@ -59,7 +59,18 @@ export type UpdateCheck =
       snapshotBytes?: number
       switchesToGit: boolean
     }
-  | { status: 'current'; installed: string; latest: string; branch: string }
+  | {
+      status: 'current'
+      installed: string
+      latest: string
+      branch: string
+      upgrades?: {
+        versions: { version: string; release: string; lts: boolean }[]
+        snapshotBytes?: number
+        switchesToGit: boolean
+        addOns?: string[]
+      }
+    }
   | { status: 'weekly'; installed: string }
   | { status: 'no-docker' | 'unreachable' }
   | { status: 'failed'; message: string }

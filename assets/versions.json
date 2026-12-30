@@ -3,6 +3,7 @@
   "releases": [
     {
       "version": "5.3",
+      "upgradeFrom": "4.4",
       "changelog": "https://moodledev.io/general/releases/5.3",
       "type": "lts",
       "requirements": {
@@ -15,6 +16,7 @@
     },
     {
       "version": "5.2",
+      "upgradeFrom": "4.4",
       "changelog": "https://moodledev.io/general/releases/5.2",
       "type": "stable",
       "requirements": {
@@ -27,6 +29,7 @@
     },
     {
       "version": "5.1",
+      "upgradeFrom": "4.2.3",
       "changelog": "https://moodledev.io/general/releases/5.1",
       "type": "stable",
       "requirements": {
@@ -39,6 +42,7 @@
     },
     {
       "version": "5.0",
+      "upgradeFrom": "4.2.3",
       "changelog": "https://moodledev.io/general/releases/5.0",
       "type": "stable",
       "requirements": {
@@ -52,6 +56,7 @@
     },
     {
       "version": "4.5",
+      "upgradeFrom": "4.1.2",
       "changelog": "https://moodledev.io/general/releases/4.5",
       "type": "lts",
       "requirements": {

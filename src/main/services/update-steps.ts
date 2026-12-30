@@ -1,4 +1,5 @@
-import { Project, ProgressInfo } from '../types'
+import { MoodleVersion, Project, ProgressInfo } from '../types'
+import { moveAddOns } from './add-on-mover'
 import { DockerService } from './docker-service'
 import { runSiteGit, type GitRunner } from './git-service'
 import * as git from './git-update'
@@ -6,6 +7,7 @@ import { LifecycleManager } from './lifecycle-manager'
 import { MoodleInstaller, UPDATE_IDLE_TIMEOUT_MS } from './moodle-installer'
 import { stopHelpers } from './site-helpers'
 import type { UpdateSteps } from './site-updater'
+import { changeVersion, prepareVersion } from './site-version'
 import { checkFolders, createSnapshot, readSnapshot, restoreSnapshot } from './snapshot'
 
 // Only a download prints progress. The other commands can read all of Moodle's files silently,
@@ -46,7 +48,9 @@ const run = withIdleLimit(runSiteGit)
 export function createUpdateSteps(
   project: Project,
   onProgress: (progress: ProgressInfo) => void,
-  onLog: (line: string) => void
+  onLog: (line: string) => void,
+  /** The version to upgrade to; without it, the site stays on its version */
+  version?: MoodleVersion
 ): UpdateSteps {
   const { path } = project
   const docker = new DockerService()
@@ -78,6 +82,11 @@ export function createUpdateSteps(
     alignWithTag: (tag) => git.alignWithTag(path, tag, run),
     currentCommit: () => git.currentCommit(path, run),
     checkOut: (ref, force) => git.checkOut(path, ref, { run: runWithLog, force }),
+    planMoves: (from, to) => git.planMoves(path, from, to, run),
+    leftoverFiles: (from, to, newLayout) => git.leftoverFiles(path, from, to, newLayout, run),
+    moveAddOns: (files, toPublic) => moveAddOns(path, files, toPublic),
+    prepareVersion: async () => version && prepareVersion(path, version, onLog),
+    changeVersion: async () => version && changeVersion(path, version),
     createSnapshot: (meta) => createSnapshot(path, meta),
     restoreSnapshot: () => restoreSnapshot(path),
     snapshotCommit: async () => {
@@ -85,7 +94,15 @@ export function createUpdateSteps(
       if (!snapshot) throw new Error(`No snapshot found in ${path}`)
       return snapshot.commit
     },
-    stop: () => docker.composeStop({ cwd: path, onStdout: onLog, onStderr: onLog }),
+    stop: async () => {
+      const options = { cwd: path, onStdout: onLog, onStderr: onLog }
+      await docker.stopDatabase(options)
+      await docker.composeStop(options)
+    },
+    startDatabase: async () => {
+      onLog('⏳ Waiting for the database...')
+      await docker.startDatabase({ cwd: path, onStdout: onLog, onStderr: onLog })
+    },
     startContainers: () => lifecycle.startContainers(project, onStatus, onLog),
     composerInstall: () => installer.runComposerInstall(path, onLog, UPDATE_IDLE_TIMEOUT_MS),
     upgrade: () => installer.upgrade(path, onLog),

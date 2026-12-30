@@ -7,6 +7,7 @@
 export const DOCKER = {
   STATUS_CACHE_TTL_MS: 5000, // Cache Docker status for 5 seconds
   HEALTH_CHECK_TIMEOUT_MS: 120000, // 2 minutes timeout for health checks
+  DATABASE_UPGRADE_TIMEOUT_MS: 3600000, // 1 hour for a newer MySQL to upgrade its data
   INFO_TIMEOUT_MS: 10000, // 10 seconds timeout for `docker info`
   COMPOSE_COMMAND_TIMEOUT_MS: 300000 // Stop a compose command after 5 minutes with no output
 }

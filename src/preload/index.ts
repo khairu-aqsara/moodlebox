@@ -77,7 +77,7 @@ const api = {
     getInstalledRelease: (id: string) => ipcRenderer.invoke('projects:getInstalledRelease', id),
     checkForUpdate: (id: string) => ipcRenderer.invoke('projects:checkForUpdate', id),
     cancelUpdateCheck: (id: string) => ipcRenderer.invoke('projects:cancelUpdateCheck', id),
-    update: (id: string) => ipcRenderer.invoke('projects:update', id),
+    update: (id: string, version?: string) => ipcRenderer.invoke('projects:update', id, version),
     clearUpdateResult: (id: string) => ipcRenderer.invoke('projects:clearUpdateResult', id)
   },
   app: {

@@ -19,8 +19,11 @@ export type ShellRunner = (
 // The site's code is not in here, because git can bring back any version of it. The Composer
 // files are, so a site can be restored without an internet connection.
 const COMPOSE_FILE = 'docker-compose.yml'
+const CONFIG = 'config'
 const FOLDERS = ['moodledata', 'mysql_data', 'moodlecode/vendor']
-const ITEMS = [...FOLDERS, COMPOSE_FILE]
+const ITEMS = [...FOLDERS, CONFIG, COMPOSE_FILE]
+// Not every site has these: MoodleDocks 1.2.6 and earlier made no config folder.
+const OPTIONAL = [CONFIG, 'moodlecode/vendor']
 
 const SNAPSHOT = '.snapshot'
 const NEW_SNAPSHOT = '.snapshot.partial'
@@ -114,9 +117,9 @@ const copyIfExists = (from: string, to: string): string =>
  * site that keeps a folder somewhere else.
  */
 export async function checkFolders(projectPath: string): Promise<void> {
-  for (const folder of ['moodlecode', ...FOLDERS]) {
+  for (const folder of ['moodlecode', CONFIG, ...FOLDERS]) {
     const stats = await fs.lstat(join(projectPath, folder)).catch((error) => {
-      if (folder === 'moodlecode/vendor' && error.code === 'ENOENT') return undefined
+      if (OPTIONAL.includes(folder) && error.code === 'ENOENT') return undefined
       throw error
     })
     if (stats?.isSymbolicLink()) {
@@ -163,8 +166,8 @@ export async function readSnapshot(projectPath: string): Promise<SnapshotMeta | 
 /**
  * Puts the snapshot's data back; the site must be stopped. The snapshot stays as it is, so a
  * restore that is cut off can simply run again. The damaged data goes first, so the restore
- * needs no extra disk space. The compose file is replaced in one step, because Docker needs it
- * to stop the site when the restore runs again.
+ * needs no extra disk space. The compose file and the config files are each replaced in one
+ * step, because Docker needs them to stop the site and to run git when the restore runs again.
  */
 export async function restoreSnapshot(
   projectPath: string,
@@ -177,6 +180,17 @@ export async function restoreSnapshot(
       'set -e',
       `${COPY} ${SNAPSHOT}/${COMPOSE_FILE} ${COMPOSE_FILE}.partial`,
       `mv -f ${COMPOSE_FILE}.partial ${COMPOSE_FILE}`,
+      `rm -rf ${CONFIG}.partial`,
+      `if [ -e ${SNAPSHOT}/${CONFIG} ]; then`,
+      `  ${COPY} ${SNAPSHOT}/${CONFIG} ${CONFIG}.partial`,
+      `  mkdir -p ${CONFIG}`,
+      `  for item in ${CONFIG}.partial/* ${CONFIG}.partial/.[!.]*; do`,
+      '    if [ ! -e "$item" ] && [ ! -L "$item" ]; then continue; fi',
+      `    if [ -d "$item" ]; then rm -rf "${CONFIG}/\${item##*/}"; fi`,
+      `    mv -f "$item" ${CONFIG}/`,
+      '  done',
+      `  rm -rf ${CONFIG}.partial`,
+      'fi',
       'mkdir -p moodlecode',
       ...FOLDERS.map((item) => `rm -rf ${item}\n${copyIfExists(`${SNAPSHOT}/${item}`, item)}`)
     ].join('\n')

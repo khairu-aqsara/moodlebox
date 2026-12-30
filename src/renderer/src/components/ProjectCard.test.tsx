@@ -160,8 +160,27 @@ describe('ProjectCard buttons', () => {
     it('closes the dialog and stays quiet when the update worked', async () => {
       update.mockResolvedValue({ status: 'updated' })
       await start()
-      expect(update).toHaveBeenCalledWith('p1')
+      expect(update).toHaveBeenCalledWith('p1', undefined)
       expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('passes on the version that the user chose', async () => {
+      checkForUpdate.mockReset()
+      checkForUpdate.mockResolvedValueOnce({
+        status: 'current',
+        installed: '4.5.17',
+        latest: '4.5.17',
+        branch: '4.5',
+        upgrades: {
+          versions: [{ version: '5.1', release: '5.1.10', lts: false }],
+          switchesToGit: false
+        }
+      })
+      await show()
+      fireEvent.click(screen.getByLabelText('Check for updates'))
+      const button = await screen.findByText('Upgrade to 5.1.10', { selector: 'button' })
+      await act(async () => void fireEvent.click(button))
+      expect(update).toHaveBeenCalledWith('p1', '5.1')
     })
 
     it('shows a result that is waiting, until the user closes it', async () => {

@@ -23,7 +23,7 @@ declare global {
         ) => Promise<{ release: string; buildDate: string } | undefined>
         checkForUpdate: (id: string) => Promise<UpdateCheck>
         cancelUpdateCheck: (id: string) => Promise<void>
-        update: (id: string) => Promise<UpdateResult>
+        update: (id: string, version?: string) => Promise<UpdateResult>
         clearUpdateResult: (id: string) => Promise<void>
       }
       app: {
@@ -80,7 +80,18 @@ export type UpdateCheck =
       snapshotBytes?: number
       switchesToGit: boolean
     }
-  | { status: 'current'; installed: string; latest: string; branch: string }
+  | {
+      status: 'current'
+      installed: string
+      latest: string
+      branch: string
+      upgrades?: {
+        versions: { version: string; release: string; lts: boolean }[]
+        snapshotBytes?: number
+        switchesToGit: boolean
+        addOns?: string[]
+      }
+    }
   | { status: 'weekly'; installed: string }
   | { status: 'no-docker' | 'unreachable' }
   | { status: 'failed'; message: string }

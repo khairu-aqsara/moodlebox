@@ -180,10 +180,123 @@ describe('UpdateDialog', () => {
   it('names the files that are in the way of an update', () => {
     open({ status: 'blocked', latest: '5.3.2', files: ['lib/new.php'] })
     expect(screen.getByRole('status').textContent).toBe(
-      'This site has files with the same names as new files in Moodle 5.3.2, so the update has ' +
-        'stopped. Move or delete these files and try again:'
+      'Some files in this site are in the way of Moodle 5.3.2, so the update has stopped. ' +
+        'Move or delete these files and try again:'
     )
     expect(screen.getByRole('listitem').textContent).toBe('lib/new.php')
+  })
+
+  describe('on the highest point release', () => {
+    const current = {
+      status: 'current' as const,
+      installed: '4.5.17',
+      latest: '4.5.17',
+      branch: '4.5',
+      upgrades: {
+        versions: [
+          { version: '5.1', release: '5.1.10', lts: false },
+          { version: '5.3', release: '5.3.2', lts: true }
+        ],
+        snapshotBytes: 189_000_000,
+        switchesToGit: false,
+        addOns: ['local/mine', 'mod/board']
+      }
+    }
+    const choose = async (): Promise<HTMLInputElement[]> =>
+      (await screen.findAllByRole('radio')) as HTMLInputElement[]
+
+    it('offers the very next version first, and marks LTS versions', async () => {
+      checkForUpdate.mockResolvedValue(current)
+      open()
+      const radios = await choose()
+      expect(radios.map((radio) => radio.checked)).toEqual([true, false])
+      expect(screen.getByLabelText('Moodle 5.1.10')).toBe(radios[0])
+      expect(screen.getByLabelText('Moodle 5.3.2 (LTS)')).toBe(radios[1])
+      expect(screen.getByRole('status').textContent).toBe(
+        'This site is on 4.5.17, the latest 4.5 release. You can upgrade it to a newer version:'
+      )
+      expect(
+        screen.getByText(
+          'The site will be unavailable during the upgrade. MoodleDocks saves a snapshot first ' +
+            '(189 MB) and restores it if the upgrade fails.'
+        )
+      ).toBeTruthy()
+    })
+
+    it('upgrades to the version the user chose', async () => {
+      checkForUpdate.mockResolvedValue(current)
+      open()
+      fireEvent.click((await choose())[1])
+      fireEvent.click(screen.getByText('Upgrade to 5.3.2', { selector: 'button' }))
+      expect(onUpdate).toHaveBeenCalledWith('5.3')
+    })
+
+    it('names the add-ons, which can stop an upgrade', async () => {
+      checkForUpdate.mockResolvedValue(current)
+      open()
+      await choose()
+      expect(
+        screen.getByText(
+          'Check that these add-ons support the new version. They can stop the upgrade:'
+        )
+      ).toBeTruthy()
+      expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'local/mine',
+        'mod/board'
+      ])
+    })
+
+    const removal = /Chat and Survey/
+    it('warns that Moodle 5.0 removed two activities', async () => {
+      checkForUpdate.mockResolvedValue(current)
+      open()
+      await choose()
+      expect(screen.getByText(removal).textContent).toBe(
+        'Moodle 5.0 removed the Chat and Survey activities. The upgrade deletes these ' +
+          'activities and their data from your courses.'
+      )
+    })
+
+    it('does not warn about them on a site that is past Moodle 5.0', async () => {
+      checkForUpdate.mockResolvedValue({ ...current, installed: '5.1.10', branch: '5.1' })
+      open()
+      await choose()
+      expect(screen.queryByText(removal)).toBeNull()
+    })
+
+    it('says nothing about add-ons when there are none', async () => {
+      checkForUpdate.mockResolvedValue({
+        ...current,
+        upgrades: { ...current.upgrades, addOns: [] }
+      })
+      open()
+      await choose()
+      expect(screen.queryByText(/add-ons/)).toBeNull()
+    })
+
+    it('gives general advice for a ZIP site, whose add-ons are not known yet', async () => {
+      const upgrades = { ...current.upgrades, addOns: undefined }
+      checkForUpdate.mockResolvedValue({
+        ...current,
+        upgrades: { ...upgrades, switchesToGit: true }
+      })
+      open()
+      await choose()
+      expect(
+        screen.getByText(
+          'If you installed add-ons, check that they support the new version. They can stop the upgrade.'
+        )
+      ).toBeTruthy()
+      expect(screen.getByText(/installed from a ZIP file/)).toBeTruthy()
+    })
+
+    it('offers nothing after an update found the site current', () => {
+      open(current)
+      expect(screen.queryByRole('radio')).toBeNull()
+      expect(screen.getByRole('status').textContent).toBe(
+        'This site is on 4.5.17, the latest 4.5 release.'
+      )
+    })
   })
 
   it('leaves out the size when it is not known', async () => {

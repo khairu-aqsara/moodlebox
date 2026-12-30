@@ -18,7 +18,8 @@ import {
   updateSite,
   type UpdateRequest
 } from './site-updater'
-import { checkForUpdate } from './update-check'
+import { newerVersions } from './site-version'
+import { checkForUpdate, type UpdateCheck } from './update-check'
 
 const interruptedMessage = (update: { from: string }): string =>
   `The update was interrupted. Select Retry to restore the site to ${update.from}.`
@@ -1133,6 +1134,28 @@ export class ProjectService {
     return version
   }
 
+  private readonly newerVersions = (
+    branch: string,
+    installed: string
+  ): { version: string; lts: boolean }[] =>
+    newerVersions(this.versionsData?.releases ?? [], branch, installed).map((release) => ({
+      version: release.version,
+      lts: release.type === 'lts'
+    }))
+
+  /** Looks for a newer point release, or for newer versions when there is none. */
+  async checkForUpdate(id: string): Promise<UpdateCheck> {
+    const project = this.getProject(id)
+    if (!project) throw new Error('Project not found')
+    return checkForUpdate(
+      project.path,
+      () => this.checkDocker(),
+      undefined,
+      undefined,
+      this.newerVersions
+    )
+  }
+
   private showUpdateStep(id: string, progress: ProgressInfo): void {
     this.updateProject(id, {
       status: 'updating',
@@ -1153,10 +1176,16 @@ export class ProjectService {
 
   private async updateSteps(
     project: Project,
-    onLog: (line: string) => void
+    onLog: (line: string) => void,
+    version?: MoodleVersion
   ): Promise<Parameters<typeof updateSite>[1]> {
     const { createUpdateSteps } = await import('./update-steps')
-    return createUpdateSteps(project, (step) => this.showUpdateStep(project.id, step), onLog)
+    return createUpdateSteps(
+      project,
+      (step) => this.showUpdateStep(project.id, step),
+      onLog,
+      version
+    )
   }
 
   /** Returns false when the site had an interrupted update and could not be restored. */
@@ -1182,17 +1211,22 @@ export class ProjectService {
   }
 
   /**
-   * Update a site to the latest point release of its Moodle version
+   * Update a site to the latest point release of its Moodle version, or to a newer version
    *
    * The site ends up updated and running, or as it was before. Only when the site could not
    * be restored does it get the status error; Retry then restores it again.
    *
    * @param id - Project ID to update
    * @param sendLog - Optional callback for log messages during the update
+   * @param target - A newer version, such as "5.1"; only for a site on its latest point release
    * @returns How the update ended
    * @throws {Error} If the site is missing, busy or in error
    */
-  async updateSite(id: string, sendLog?: (log: string) => void): Promise<UpdateResult> {
+  async updateSite(
+    id: string,
+    sendLog?: (log: string) => void,
+    target?: string
+  ): Promise<UpdateResult> {
     const project = this.getProject(id)
     if (!project) throw new Error('Project not found')
     if (this.operationsInFlight.has(id)) {
@@ -1223,9 +1257,19 @@ export class ProjectService {
         () => this.checkDocker(),
         undefined,
         // Only the dialog needs these.
-        async () => ({ switchesToGit: false })
+        async () => ({ switchesToGit: false }),
+        this.newerVersions
       )
-      if (check.status !== 'available') {
+      // A site goes to its latest point release first, and then to a version that is offered.
+      const upgrade =
+        target && check.status === 'current'
+          ? check.upgrades?.versions.find((offered) => offered.version === target)
+          : undefined
+      const to = upgrade
+        ? this.versionsData?.releases.find((release) => release.version === upgrade.version)
+        : undefined
+      const isCurrent = check.status === 'current'
+      if ((!isCurrent && check.status !== 'available') || (target ? !to : isCurrent)) {
         this.showSettled(id, before, check)
         return check
       }
@@ -1235,19 +1279,26 @@ export class ProjectService {
         updateLog?.write(line.endsWith('\n') ? line : `${line}\n`)
         sendLog?.(line)
       }
+      const newRelease = upgrade?.release ?? check.latest
+      // The code can be newer than the project says, when the user upgraded it by hand.
+      const installed =
+        this.versionsData?.releases.find((release) => release.version === check.branch) ?? version
       const outcome = await updateSite(
         {
           path: project.path,
           from: check.installed,
-          to: check.latest,
-          composer: !!version.composer,
+          to: newRelease,
+          composer: !!(to ?? installed).composer,
+          newVersion: !!to,
+          newLayout: !!to?.webroot && !installed.webroot,
           wasRunning: before === 'ready',
           onStep: (phase, message) => this.showUpdateStep(id, { phase, message }),
           onLog
         },
-        await this.updateSteps(project, onLog)
+        await this.updateSteps(project, onLog, to)
       )
 
+      if (to && outcome.status === 'updated') this.updateProject(id, { moodleVersion: to.version })
       const ran = outcome.status === 'updated' || outcome.status === 'restored'
       this.showSettled(id, ran ? 'ready' : before, outcome)
       return outcome

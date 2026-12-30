@@ -19,6 +19,10 @@ export interface UpdateRequest {
   to: string
   composer: boolean
   wasRunning: boolean
+  /** To another version, such as 4.5 to 5.1, which can need other images */
+  newVersion?: boolean
+  /** To a version that serves its code from public/, from one that doesn't */
+  newLayout?: boolean
   onStep: (phase: string, message: string) => void
   onLog: (line: string) => void
 }
@@ -36,10 +40,16 @@ export interface UpdateSteps {
   alignWithTag: (tag: string) => Promise<void>
   currentCommit: () => Promise<string>
   checkOut: (ref: string, force: boolean) => Promise<void>
+  planMoves: (fromTag: string, toTag: string) => Promise<{ moves: string[]; conflicts: string[] }>
+  leftoverFiles: (fromTag: string, toTag: string, newLayout: boolean) => Promise<string[]>
+  moveAddOns: (files: string[], toPublic: boolean) => Promise<void>
+  prepareVersion: () => Promise<void>
+  changeVersion: () => Promise<void>
   createSnapshot: (meta: SnapshotMeta) => Promise<void>
   restoreSnapshot: () => Promise<void>
   snapshotCommit: () => Promise<string>
   stop: () => Promise<void>
+  startDatabase: () => Promise<void>
   startContainers: () => Promise<void>
   composerInstall: () => Promise<void>
   upgrade: () => Promise<void>
@@ -59,7 +69,7 @@ export const updateFile = (path: string): string => join(path, '.moodledocks', '
 /** The update that was cut off on this site, for example because the app was closed. */
 export async function interruptedUpdate(
   path: string
-): Promise<{ from: string; to: string } | undefined> {
+): Promise<{ from: string; to: string; moves?: string[] } | undefined> {
   let text: string
   try {
     text = await fs.readFile(updateFile(path), 'utf8')
@@ -87,6 +97,7 @@ export async function updateSite(
 
   // Everything that needs the internet, or can find a problem, runs while the site is still up.
   let commit: string
+  let moves: string[] = []
   try {
     onStep('prepare', 'Preparing the update...')
     // Written at the end of every start, so a site without it may not have finished installing.
@@ -116,10 +127,20 @@ export async function updateSite(
     onLog(`📥 Downloading Moodle ${to}...`)
     await steps.ensureTag(tagFor(to))
     const blocking = await steps.blockingFiles(tagFor(from), tagFor(to))
+    if (request.newLayout) {
+      const plan = await steps.planMoves(tagFor(from), tagFor(to))
+      moves = plan.moves
+      blocking.push(...plan.conflicts.filter((file) => !blocking.includes(file)))
+    }
+    if (request.newVersion) {
+      const left = await steps.leftoverFiles(tagFor(from), tagFor(to), !!request.newLayout)
+      blocking.push(...left.filter((file) => !blocking.includes(file)))
+    }
     if (blocking.length > 0) {
       onLog(`❌ Files in the way of Moodle ${to}:\n${blocking.join('\n')}`)
       return { status: 'blocked', latest: to, files: blocking }
     }
+    if (request.newVersion) await steps.prepareVersion()
     await steps.alignWithTag(tagFor(from))
     commit = await steps.currentCommit()
   } catch (error) {
@@ -129,6 +150,8 @@ export async function updateSite(
   try {
     onStep('snapshot', 'Saving a snapshot...')
     onLog('💾 Stopping the site and saving a snapshot...')
+    // A newer MySQL can't open data that was not closed cleanly, for example after a power cut.
+    if (request.newVersion && !request.wasRunning) await steps.startDatabase()
     await steps.stop()
     await steps.createSnapshot({ release: from, commit, createdAt: new Date().toISOString() })
   } catch (error) {
@@ -144,17 +167,23 @@ export async function updateSite(
         )
       }
     }
+    if (!request.wasRunning) await steps.stop().catch(() => undefined)
     return notStarted(error)
   }
 
   try {
     await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
-    await fs.writeFile(updateFile(path), JSON.stringify({ from, to }))
+    await fs.writeFile(updateFile(path), JSON.stringify({ from, to, moves }))
     // Cron waits for this file, so it can't run in the middle of the upgrade.
     await fs.rm(join(path, 'moodledata', CRON_READY_MARKER), { force: true })
     onStep('code', `Updating the code to Moodle ${to}...`)
     onLog(`🔀 Checking out Moodle ${to}...`)
     await steps.checkOut(tagFor(to), false)
+    if (moves.length > 0) await steps.moveAddOns(moves, true)
+    if (request.newVersion) {
+      await steps.changeVersion()
+      await steps.startDatabase()
+    }
     await steps.startContainers()
     onStep('upgrade', `Upgrading to Moodle ${to}...`)
     if (request.composer) await steps.composerInstall()
@@ -191,7 +220,7 @@ export async function restoreInterrupted(
     await steps.clearGitLock()
     // A checkout that was cut off leaves new files that git doesn't know about. Finishing it
     // first lets git remove them. Files of the user can't be in the way: that was checked.
-    const to = (await interruptedUpdate(request.path))?.to
+    const { to, moves } = (await interruptedUpdate(request.path)) ?? {}
     if (to) {
       try {
         await steps.checkOut(tagFor(to), true)
@@ -201,6 +230,7 @@ export async function restoreInterrupted(
       }
     }
     await steps.checkOut(await steps.snapshotCommit(), true)
+    if (moves?.length) await steps.moveAddOns(moves, false)
     await steps.restoreSnapshot()
     await fs.rm(updateFile(request.path), { force: true })
   } catch (error) {

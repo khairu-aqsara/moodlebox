@@ -14,6 +14,7 @@ import {
   lsRemoteTagsArgs,
   latestStableTag,
   resolveLatestTag,
+  resolveLatestTags,
   type GitRunner
 } from './git-service'
 
@@ -253,6 +254,17 @@ describe('latestStableTag', () => {
   it('gives undefined when no stable tag exists', () => {
     expect(latestStableTag('abc\trefs/tags/v5.3.0-rc1\n', '5.3')).toBeUndefined()
     expect(latestStableTag('', '5.3')).toBeUndefined()
+  })
+})
+
+describe('resolveLatestTags', () => {
+  it('asks for several versions at once and leaves out one without a release', async () => {
+    const run = vi.fn<GitRunner>(async (_cwd, _args, onOutput) => onOutput?.(LS_REMOTE))
+    expect(await resolveLatestTags('/sites/demo', ['5.2', '9.9'], run)).toEqual({
+      '5.2': 'v5.2.10'
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0][1].slice(-2)).toEqual(['v5.2.*', 'v9.9.*'])
   })
 })
 

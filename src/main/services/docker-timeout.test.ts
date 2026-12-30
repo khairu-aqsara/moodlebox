@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { spawn } from 'child_process'
 import { EventEmitter } from 'events'
 import { DockerService } from './docker-service'
 import { DOCKER } from '../constants'
@@ -51,6 +52,34 @@ describe('DockerService timeouts', () => {
 
     proc.emit('close', 0)
     await expect(up).resolves.toBeUndefined()
+  })
+
+  it('gives only the database extra time to stop, because cron always uses all of it', () => {
+    void new DockerService().stopDatabase({ cwd: '/tmp' })
+    void new DockerService().composeStop({ cwd: '/tmp' })
+    const commands = vi
+      .mocked(spawn)
+      .mock.calls.slice(-2)
+      .map(([, args]) => args.join(' '))
+    expect(commands).toEqual(['compose stop --timeout 120 db', 'compose stop'])
+  })
+
+  it('waits much longer for a database that upgrades its data', async () => {
+    const service = new DockerService()
+    const wait = vi.spyOn(service, 'waitForHealthy').mockResolvedValue()
+    const started = service.startDatabase({ cwd: '/tmp' })
+    expect(vi.mocked(spawn).mock.calls.at(-1)?.[1].join(' ')).toBe('compose up -d db')
+    processes[0].emit('close', 0)
+    await started
+    expect(wait).toHaveBeenCalledWith('db', '/tmp', 60 * MINUTE)
+  })
+
+  it('stops waiting for a container that has exited', async () => {
+    const service = new DockerService()
+    const states = service as unknown as Record<string, () => Promise<unknown>>
+    states.checkContainerHealth = async () => false
+    states.getContainerStatus = async () => 'stopped (health: unhealthy)'
+    await expect(service.waitForHealthy('db', '/tmp')).rejects.toThrow('db stopped')
   })
 
   it('stops compose up after the timeout with no output', async () => {

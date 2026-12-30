@@ -84,7 +84,25 @@ describe('ProjectService updates', () => {
     ]
     service = new ProjectService()
     ;(service as unknown as { versionsData: unknown }).versionsData = {
-      releases: [{ version: '5.3', requirements: {}, composer: true }]
+      releases: [
+        {
+          version: '5.3',
+          requirements: {},
+          composer: true,
+          webroot: 'public',
+          type: 'lts',
+          upgradeFrom: '4.4'
+        },
+        {
+          version: '5.1',
+          requirements: {},
+          composer: true,
+          webroot: 'public',
+          type: 'stable',
+          upgradeFrom: '4.2.3'
+        },
+        { version: '4.5', requirements: {}, composer: false, type: 'lts', upgradeFrom: '4.1.2' }
+      ]
     }
     containers.mockResolvedValue({ running: true, healthy: true, containerCount: 4 })
     vi.mocked(checkForUpdate).mockResolvedValue(available)
@@ -241,6 +259,73 @@ describe('ProjectService updates', () => {
     const update = service.updateSite('p1')
     await expect(service.deleteProject('p1')).rejects.toThrow('still running')
     expect(await update).toEqual({ status: 'updated' })
+  })
+
+  describe('to a newer version', () => {
+    const current = {
+      status: 'current' as const,
+      installed: '4.5.17',
+      latest: '4.5.17',
+      branch: '4.5',
+      upgrades: {
+        versions: [
+          { version: '5.1', release: '5.1.10', lts: false },
+          { version: '5.3', release: '5.3.2', lts: true }
+        ],
+        switchesToGit: false
+      }
+    }
+    beforeEach(() => {
+      stored[0].moodleVersion = '4.5'
+      vi.mocked(checkForUpdate).mockResolvedValue(current)
+    })
+
+    it('upgrades to the version the user chose and remembers it', async () => {
+      expect(await service.updateSite('p1', undefined, '5.3')).toEqual({ status: 'updated' })
+      expect(vi.mocked(updateSite).mock.calls[0][0]).toMatchObject({
+        from: '4.5.17',
+        to: '5.3.2',
+        composer: true,
+        newVersion: true,
+        newLayout: true
+      })
+      expect(stored[0].moodleVersion).toBe('5.3')
+    })
+
+    it('runs Composer for a point update of a site that was upgraded by hand', async () => {
+      vi.mocked(checkForUpdate).mockResolvedValue(available)
+      await service.updateSite('p1')
+      expect(vi.mocked(updateSite).mock.calls[0][0]).toMatchObject({ composer: true })
+    })
+
+    it('keeps the version when the site was restored', async () => {
+      vi.mocked(updateSite).mockResolvedValue({ status: 'restored', installed: '4.5.17' })
+      await service.updateSite('p1', undefined, '5.3')
+      expect(stored[0].moodleVersion).toBe('4.5')
+    })
+
+    it('keeps the layout between versions that both use the public folder', async () => {
+      vi.mocked(checkForUpdate).mockResolvedValue({
+        ...current,
+        installed: '5.1.10',
+        latest: '5.1.10',
+        branch: '5.1'
+      })
+      // Stored as 4.5: the user upgraded the code to 5.1 by hand
+      await service.updateSite('p1', undefined, '5.3')
+      expect(vi.mocked(updateSite).mock.calls[0][0]).toMatchObject({ newLayout: false })
+    })
+
+    it.each([
+      ['a version that is not offered', current, '5.2'],
+      ['a site that has to go to its latest point release first', available, '5.3'],
+      ['no version, on a site that has no update', current, undefined]
+    ])('changes nothing for %s', async (_case, check, target) => {
+      vi.mocked(checkForUpdate).mockResolvedValue(check)
+      expect(await service.updateSite('p1', undefined, target)).toEqual(check)
+      expect(updateSite).not.toHaveBeenCalled()
+      expect(status()).toBe('ready')
+    })
   })
 
   it('knows while an update is running, so the app can ask before it quits', async () => {

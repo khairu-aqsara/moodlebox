@@ -101,9 +101,10 @@ export function cloneArgs(tag: string): string[] {
   ]
 }
 
-/** Lists the remote tags of one major.minor branch, without the peeled ^{} lines. */
-export function lsRemoteTagsArgs(majorMinor: string): string[] {
-  return ['ls-remote', '--tags', '--refs', MOODLE_REPO, `v${majorMinor}.*`]
+/** Lists the remote tags of major.minor branches, without the peeled ^{} lines. */
+export function lsRemoteTagsArgs(...versions: string[]): string[] {
+  const patterns = versions.map((majorMinor) => `v${majorMinor}.*`)
+  return ['ls-remote', '--tags', '--refs', MOODLE_REPO, ...patterns]
 }
 
 /**
@@ -128,6 +129,24 @@ export function latestStableTag(lsRemoteOutput: string, majorMinor: string): str
   return best
 }
 
+/** The latest stable release tag of each version, in one request. */
+export async function resolveLatestTags(
+  projectPath: string,
+  versions: string[],
+  run: GitRunner = runGitInContainer
+): Promise<Record<string, string>> {
+  let output = ''
+  await run(projectPath, lsRemoteTagsArgs(...versions), (chunk) => {
+    output += chunk
+  })
+  const tags: Record<string, string> = {}
+  for (const version of versions) {
+    const tag = latestStableTag(output, version)
+    if (tag) tags[version] = tag
+  }
+  return tags
+}
+
 /**
  * Finds the latest stable release tag for a major.minor version, e.g. "5.2" gives "v5.2.6".
  * It uses `git ls-remote` in the site's container, so the GitHub API rate limit does not apply.
@@ -137,11 +156,7 @@ export async function resolveLatestTag(
   majorMinor: string,
   run: GitRunner = runGitInContainer
 ): Promise<string> {
-  let output = ''
-  await run(projectPath, lsRemoteTagsArgs(majorMinor), (chunk) => {
-    output += chunk
-  })
-  const tag = latestStableTag(output, majorMinor)
+  const tag = (await resolveLatestTags(projectPath, [majorMinor], run))[majorMinor]
   if (!tag) throw new Error(`No stable release found for Moodle ${majorMinor} on GitHub`)
   return tag
 }
