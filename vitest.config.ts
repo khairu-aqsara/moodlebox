@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config'
 import { resolve } from 'path'
+import react from '@vitejs/plugin-react'
 
 export default defineConfig({
+  plugins: [react()],
   test: {
     globals: true,
     environment: 'node',
@@ -24,12 +26,12 @@ export default defineConfig({
       // Note: 80% threshold removed - focusing on critical security functions first
       // Current coverage: ~26% focused on validation and security-critical code paths
     },
-    include: ['src/main/**/*.test.ts'],
+    include: ['src/main/**/*.test.ts', 'src/renderer/**/*.test.tsx'],
     testTimeout: 10000
   },
   resolve: {
     alias: {
-      '@': resolve(__dirname, './src')
+      '@': resolve(__dirname, './src/renderer/src')
     }
   }
 })

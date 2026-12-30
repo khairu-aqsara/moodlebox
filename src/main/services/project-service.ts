@@ -28,11 +28,15 @@ type TypedStore = Store<ProjectStoreSchema> & {
  * is still pending ("starting"); only a failed health check moves it back. Without
  * this, a sync that ran a few seconds after the containers started (for example when
  * the window regained focus after "Open browser") flipped a working site to starting.
+ *
+ * An error stays until the user selects Retry. Containers can be healthy while Moodle
+ * itself can't be reached, so their state doesn't show that the problem is solved.
  */
 export function decideSyncedStatus(
   current: Project['status'],
   containers: ContainerStatusSummary
 ): Project['status'] | null {
+  if (current === 'error') return null
   if (containers.running && containers.healthy) {
     return current === 'ready' ? null : 'ready'
   }
@@ -41,7 +45,7 @@ export function decideSyncedStatus(
     if (current === 'starting' || current === 'waiting') return null
     return 'starting'
   }
-  if (current === 'stopped' || current === 'error') return null
+  if (current === 'stopped') return null
   return 'stopped'
 }
 

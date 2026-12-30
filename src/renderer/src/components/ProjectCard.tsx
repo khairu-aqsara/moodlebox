@@ -174,6 +174,17 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
       : undefined
   const busyDetail = project.progress?.message || project.statusDetail || `${statusConfig.text}…`
 
+  const stopButton = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button onClick={handleStop} size="icon" variant="outline" aria-label="Stop Project">
+          <Square aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Stop Project</TooltipContent>
+    </Tooltip>
+  )
+
   return (
     <>
       <TooltipProvider delayDuration={300}>
@@ -331,25 +342,17 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                     <TooltipContent>Open phpMyAdmin</TooltipContent>
                   </Tooltip>
 
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        onClick={handleStop}
-                        size="icon"
-                        variant="outline"
-                        aria-label="Stop Project"
-                      >
-                        <Square aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Stop Project</TooltipContent>
-                  </Tooltip>
+                  {stopButton}
                 </>
               ) : project.status === 'error' ? (
-                <Button onClick={handleStart} variant="outline">
-                  <RefreshCw aria-hidden="true" />
-                  Retry
-                </Button>
+                <>
+                  <Button onClick={handleStart} variant="outline">
+                    <RefreshCw aria-hidden="true" />
+                    Retry
+                  </Button>
+                  {/* The containers can still be running after a failed start or stop */}
+                  {stopButton}
+                </>
               ) : project.status === 'stopping' || project.status === 'deleting' ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
