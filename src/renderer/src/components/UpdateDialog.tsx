@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import type { Project, UpdateCheck } from '../types'
+import type { Project, UpdateResult } from '../types'
 import { Button } from './ui/button'
 import {
   Dialog,
@@ -14,13 +14,59 @@ import {
 interface UpdateDialogProps {
   project: Project
   installedRelease?: string
+  /** How an update ended. Without it, the dialog checks for updates. */
+  outcome?: UpdateResult
+  onUpdate: () => void
   onClose: () => void
 }
 
-function resultText(result: UpdateCheck): string {
+const LISTED_FILES = 10
+
+function formatSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`
+  return `${Math.max(1, Math.round(bytes / 1e6))} MB`
+}
+
+function resultText(result: UpdateResult): string {
   switch (result.status) {
     case 'available':
-      return `Moodle ${result.latest} is available. This site is on ${result.installed}.`
+      return (
+        `Moodle ${result.latest} is available. This site is on ${result.installed}. ` +
+        'The site will be unavailable during the update. MoodleDocks saves a snapshot first ' +
+        `${result.snapshotBytes ? `(${formatSize(result.snapshotBytes)}) ` : ''}` +
+        'and restores it if the update fails.'
+      )
+    case 'weekly':
+      return (
+        `This site is on ${result.installed}, a weekly build. ` +
+        'MoodleDocks can only update sites on a point release.'
+      )
+    case 'edited':
+      return (
+        'Some Moodle core files in this site have been edited, so the update has stopped. ' +
+        'Undo these changes and try again:'
+      )
+    case 'extra':
+      return (
+        "This site's git repository has files that are not part of Moodle, such as add-ons. The " +
+        'update would remove them, so it has stopped. Take these files out of git and try again:'
+      )
+    case 'blocked':
+      return (
+        `This site has files with the same names as new files in Moodle ${result.latest}, so the ` +
+        'update has stopped. Move or delete these files and try again:'
+      )
+    case 'restored':
+      return (
+        `The update failed and the site was restored to ${result.installed}. ` +
+        'Select View Logs for details.'
+      )
+    case 'not-started':
+      return `Could not update the site. It is still on ${result.installed}. ${result.message}`
+    case 'updated':
+      return 'The site was updated.'
+    case 'error':
+      return 'The update failed. Select View Logs for details.'
     case 'current':
       return `This site is on ${result.installed}, the latest ${result.branch} release.`
     case 'unreachable':
@@ -36,27 +82,35 @@ function resultText(result: UpdateCheck): string {
 export function UpdateDialog({
   project,
   installedRelease,
+  outcome,
+  onUpdate,
   onClose
 }: UpdateDialogProps): React.JSX.Element {
-  const [result, setResult] = useState<UpdateCheck>()
+  const [check, setCheck] = useState<UpdateResult>()
+  const result = outcome ?? check
+  const showsOutcome = outcome !== undefined
   const branch = /^\d+\.\d+/.exec(installedRelease ?? project.moodleVersion)?.[0] ?? ''
 
   useEffect(() => {
+    if (showsOutcome) return
     let cancelled = false
+    let running = true
     window.api.projects
       .checkForUpdate(project.id)
-      .catch((error: unknown): UpdateCheck => ({
+      .catch((error: unknown): UpdateResult => ({
         status: 'failed',
         message: error instanceof Error ? error.message : 'Unknown error'
       }))
-      .then((check) => {
-        if (!cancelled) setResult(check)
+      .then((found) => {
+        running = false
+        if (!cancelled) setCheck(found)
       })
     return (): void => {
       cancelled = true
-      void window.api.projects.cancelUpdateCheck(project.id)
+      // An update runs its own check, which must not be cancelled when this dialog closes.
+      if (running) void window.api.projects.cancelUpdateCheck(project.id)
     }
-  }, [project.id])
+  }, [project.id, showsOutcome])
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -81,7 +135,26 @@ export function UpdateDialog({
             </>
           )}
         </p>
+        {result?.status === 'available' && result.switchesToGit && (
+          <p className="text-sm text-ink">
+            This site was installed from a ZIP file. The update also switches its code to git, and
+            your files stay as they are.
+          </p>
+        )}
+        {result && 'files' in result && (
+          <ul className="font-mono text-xs text-ink-2 [overflow-wrap:anywhere]">
+            {result.files.slice(0, LISTED_FILES).map((file) => (
+              <li key={file}>{file}</li>
+            ))}
+            {result.files.length > LISTED_FILES && (
+              <li>and {result.files.length - LISTED_FILES} more</li>
+            )}
+          </ul>
+        )}
         <DialogFooter>
+          {result?.status === 'available' && (
+            <Button onClick={onUpdate}>Update to {result.latest}</Button>
+          )}
           <Button variant="outline" onClick={onClose}>
             Close
           </Button>

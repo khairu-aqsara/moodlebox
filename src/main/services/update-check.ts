@@ -1,9 +1,20 @@
 import log from 'electron-log'
 import { readInstalledRelease } from './installed-release'
-import { resolveLatestTag, runGitInContainer } from './git-service'
+import { resolveLatestTag, runGitInContainer, runSiteGit } from './git-service'
+import { isGitSite } from './git-update'
+import { runProjectShell, snapshotSize, type ShellRunner } from './snapshot'
+
+/** What the user should know before starting the update. */
+interface SiteDetails {
+  /** Unknown when a large site takes too long to measure */
+  snapshotBytes?: number
+  switchesToGit: boolean
+}
 
 export type UpdateCheck =
-  | { status: 'available' | 'current'; installed: string; latest: string; branch: string }
+  | ({ status: 'available'; installed: string; latest: string; branch: string } & SiteDetails)
+  | { status: 'current'; installed: string; latest: string; branch: string }
+  | { status: 'weekly'; installed: string }
   | { status: 'no-docker' | 'unreachable' }
   | { status: 'failed'; message: string }
 
@@ -39,6 +50,35 @@ const resolveTagWithLimits: TagResolver = (projectPath, majorMinor, signal) =>
     runGitInContainer(path, args, onOutput, signal)
   )
 
+type SiteReader = (projectPath: string, signal: AbortSignal) => Promise<SiteDetails>
+
+const SIZE_TIMEOUT_MS = 20_000
+
+/** The size is only information, so a site that is slow to measure can still be updated. */
+export async function measuredSize(
+  projectPath: string,
+  timeoutMs: number,
+  run: ShellRunner
+): Promise<number | undefined> {
+  const limit = AbortSignal.timeout(timeoutMs)
+  try {
+    return await snapshotSize(projectPath, (path, script) => run(path, script, limit))
+  } catch (error) {
+    log.warn(`Could not measure ${projectPath}: ${error}`)
+    return undefined
+  }
+}
+
+const readSiteDetails: SiteReader = async (projectPath, signal) => {
+  const [snapshotBytes, isGit] = await Promise.all([
+    measuredSize(projectPath, SIZE_TIMEOUT_MS, (path, script, limit) =>
+      runProjectShell(path, script, limit ? AbortSignal.any([signal, limit]) : signal)
+    ),
+    isGitSite(projectPath, (path, args, onOutput) => runSiteGit(path, args, onOutput, signal))
+  ])
+  return { snapshotBytes, switchesToGit: !isGit }
+}
+
 // git starts every HTTPS failure with "unable to access", also certificate and server errors,
 // so only the part that names a connection problem counts.
 const NO_CONNECTION =
@@ -64,13 +104,14 @@ export async function cancelUpdateCheck(projectPath: string): Promise<void> {
 export async function checkForUpdate(
   projectPath: string,
   isDockerRunning: () => Promise<boolean>,
-  resolveTag: TagResolver = resolveTagWithLimits
+  resolveTag: TagResolver = resolveTagWithLimits,
+  readSite: SiteReader = readSiteDetails
 ): Promise<UpdateCheck> {
   const previous = runningChecks.get(projectPath)
   previous?.cancel()
   const controller = new AbortController()
   const done = Promise.resolve(previous?.done).then(() =>
-    runCheck(projectPath, isDockerRunning, resolveTag, controller.signal)
+    runCheck(projectPath, isDockerRunning, resolveTag, readSite, controller.signal)
   )
   const check = { cancel: () => controller.abort(), done }
   runningChecks.set(projectPath, check)
@@ -85,6 +126,7 @@ async function runCheck(
   projectPath: string,
   isDockerRunning: () => Promise<boolean>,
   resolveTag: TagResolver,
+  readSite: SiteReader,
   cancelled: AbortSignal
 ): Promise<UpdateCheck> {
   const timedOut = AbortSignal.timeout(CHECK_TIMEOUT_SECONDS * 1000)
@@ -108,7 +150,16 @@ async function runCheck(
       installed,
       await resolveTag(projectPath, branch, signal)
     )
-    return { status: updateAvailable ? 'available' : 'current', installed, latest, branch }
+    if (!updateAvailable) return { status: 'current', installed, latest, branch }
+    // A weekly build has no tag, so there is no release to compare its code with.
+    if (installed.endsWith('+')) return { status: 'weekly', installed }
+    return {
+      status: 'available',
+      installed,
+      latest,
+      branch,
+      ...(await readSite(projectPath, signal))
+    }
   } catch (error) {
     if (cancelled.aborted) return { status: 'failed', message: CANCELLED }
     const message = error instanceof Error ? error.message : String(error)

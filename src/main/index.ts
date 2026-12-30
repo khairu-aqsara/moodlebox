@@ -106,6 +106,23 @@ verifyAssets()
 
 import { WINDOW } from './constants'
 
+let quitConfirmed = false
+
+/** Quitting cuts off an update, and the site then has to be restored. */
+function confirmQuit(event: Electron.Event): void {
+  if (quitConfirmed || !projectService.isUpdating()) return
+  const choice = dialog.showMessageBoxSync({
+    type: 'warning',
+    message: 'A site is still updating',
+    detail: 'If you quit now, the update stops and the site has to be restored to its old version.',
+    buttons: ['Keep MoodleDocks open', 'Quit anyway'],
+    defaultId: 0,
+    cancelId: 0
+  })
+  if (choice === 1) quitConfirmed = true
+  else event.preventDefault()
+}
+
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
     width: WINDOW.DEFAULT_WIDTH,
@@ -134,6 +151,9 @@ function createWindow(): BrowserWindow {
   window.on('closed', () => {
     mainWindow = null
   })
+
+  // Closing the last window quits the app everywhere except on macOS.
+  if (process.platform !== 'darwin') window.on('close', confirmQuit)
 
   window.webContents.setWindowOpenHandler((details) => {
     if (isAllowedExternalUrl(details.url)) {
@@ -177,7 +197,8 @@ function setupIPCHandlers(): void {
   ipcMain.handle('projects:start', async (event, id: unknown) => {
     const validatedId = validateProjectId(id)
     await projectService.startProject(validatedId, (log) => {
-      event.sender.send('project:log', { id: validatedId, log })
+      // The start carries on when the window is closed.
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
     })
   })
 
@@ -254,6 +275,19 @@ function setupIPCHandlers(): void {
   ipcMain.handle('projects:cancelUpdateCheck', async (_, id: unknown) => {
     const project = projectService.getProject(validateProjectId(id))
     if (project) await cancelUpdateCheck(project.path)
+  })
+
+  // Update to the latest point release. The main process looks the release up itself.
+  ipcMain.handle('projects:update', async (event, id: unknown) => {
+    const validatedId = validateProjectId(id)
+    return await projectService.updateSite(validatedId, (log) => {
+      // The update carries on when the window is closed.
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
+    })
+  })
+
+  ipcMain.handle('projects:clearUpdateResult', (_, id: unknown) => {
+    projectService.clearUpdateResult(validateProjectId(id))
   })
 
   // Get project logs
@@ -395,6 +429,8 @@ app.whenReady().then(async () => {
     app.quit()
   }
 })
+
+app.on('before-quit', confirmQuit)
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

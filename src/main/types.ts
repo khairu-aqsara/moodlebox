@@ -1,3 +1,9 @@
+import type { UpdateOutcome } from './services/site-updater'
+import type { UpdateCheck } from './services/update-check'
+
+/** How an update ended; a check result when there was nothing to install. */
+export type UpdateResult = UpdateOutcome | UpdateCheck | { status: 'error' }
+
 export interface Project {
   id: string
   name: string
@@ -13,11 +19,13 @@ export interface Project {
     | 'ready'
     | 'stopped'
     | 'stopping'
+    | 'updating'
     | 'deleting'
     | 'error'
   path: string
   createdAt: string
   lastUsed?: string
+  updateResult?: UpdateResult // How the last update ended, until the user has seen it
   errorMessage?: string
   progress?: ProgressInfo
   statusDetail?: string // e.g., "Downloading Moodle...", "Pulling Docker images..."

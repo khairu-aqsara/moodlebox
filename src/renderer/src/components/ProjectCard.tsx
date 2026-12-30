@@ -42,6 +42,7 @@ const STATUS_CONFIG: Record<Project['status'], { tone: StatusTone; text: string 
   starting: { tone: 'busy', text: 'Starting' },
   waiting: { tone: 'busy', text: 'Waiting' },
   stopping: { tone: 'busy', text: 'Stopping' },
+  updating: { tone: 'busy', text: 'Updating' },
   deleting: { tone: 'fault', text: 'Deleting' },
   error: { tone: 'fault', text: 'Error' }
 }
@@ -56,7 +57,12 @@ const STEP_LABEL: Record<string, string> = {
   database: 'Waiting for database',
   install: 'Installing Moodle',
   course: 'Restoring course',
-  webserver: 'Starting web server'
+  webserver: 'Starting web server',
+  prepare: 'Preparing update',
+  snapshot: 'Saving snapshot',
+  code: 'Updating code',
+  upgrade: 'Upgrading Moodle',
+  restore: 'Restoring site'
 }
 
 const CHIP_TONE: Record<StatusTone, string> = {
@@ -82,6 +88,8 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const updateSite = useProjectStore((state) => state.updateSite)
+  const clearUpdateResult = useProjectStore((state) => state.clearUpdateResult)
   const nameRef = useRef<HTMLHeadingElement>(null)
   const [nameTooltipOpen, setNameTooltipOpen] = useState(false)
   const [logs, setLogs] = useState<string>('')
@@ -145,6 +153,11 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
     setDeleteDialogOpen(false)
     runAction('delete', () => deleteProject(project.id))
   }, [runAction, deleteProject, project.id])
+
+  const handleUpdate = useCallback((): void => {
+    setUpdateDialogOpen(false)
+    runAction('update', () => updateSite(project.id))
+  }, [runAction, updateSite, project.id])
 
   const handleOpenFolder = useCallback((): void => {
     openFolder(project.id)
@@ -429,7 +442,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                   className="w-28"
                   aria-busy="true"
                   aria-label={
-                    project.status === 'stopping' || project.status === 'deleting'
+                    ['stopping', 'deleting', 'updating'].includes(project.status)
                       ? `${statusConfig.text}…`
                       : 'Processing…'
                   }
@@ -466,7 +479,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
                     size="icon"
                     variant="outline"
                     aria-label="Delete Project"
-                    disabled={project.status === 'deleting' || project.status === 'stopping'}
+                    disabled={['deleting', 'stopping', 'updating'].includes(project.status)}
                     className="hover:text-danger"
                   >
                     <Trash2 aria-hidden="true" />
@@ -479,11 +492,16 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
         </div>
       </TooltipProvider>
 
-      {updateDialogOpen && (
+      {(updateDialogOpen || project.updateResult) && (
         <UpdateDialog
           project={project}
           installedRelease={installedRelease?.release}
-          onClose={() => setUpdateDialogOpen(false)}
+          outcome={project.updateResult}
+          onUpdate={handleUpdate}
+          onClose={() => {
+            setUpdateDialogOpen(false)
+            if (project.updateResult) void clearUpdateResult(project.id)
+          }}
         />
       )}
 

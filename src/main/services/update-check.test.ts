@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { cancelUpdateCheck, compareReleases, checkForUpdate } from './update-check'
+import { cancelUpdateCheck, compareReleases, checkForUpdate, measuredSize } from './update-check'
 
 vi.mock('electron-log', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
@@ -36,6 +36,10 @@ describe('checkForUpdate', () => {
     )
   }
   const dockerUp = async (): Promise<boolean> => true
+  const readSite = async (): Promise<{ snapshotBytes: number; switchesToGit: boolean }> => ({
+    snapshotBytes: 850_000_000,
+    switchesToGit: true
+  })
 
   beforeEach(async () => {
     projectPath = await fs.mkdtemp(join(tmpdir(), 'moodledocks-update-'))
@@ -48,13 +52,25 @@ describe('checkForUpdate', () => {
   it('reports an available update for the branch of the installed code', async () => {
     await install('5.3.1')
     const resolveTag = vi.fn(async () => 'v5.3.2')
-    expect(await checkForUpdate(projectPath, dockerUp, resolveTag)).toEqual({
+    expect(await checkForUpdate(projectPath, dockerUp, resolveTag, readSite)).toEqual({
       status: 'available',
       installed: '5.3.1',
       latest: '5.3.2',
-      branch: '5.3'
+      branch: '5.3',
+      snapshotBytes: 850_000_000,
+      switchesToGit: true
     })
     expect(resolveTag).toHaveBeenCalledWith(projectPath, '5.3', expect.any(AbortSignal))
+  })
+
+  it('reports a weekly build with a newer point release, which cannot be updated', async () => {
+    await install('5.3.1+')
+    const read = vi.fn(readSite)
+    expect(await checkForUpdate(projectPath, dockerUp, async () => 'v5.3.2', read)).toEqual({
+      status: 'weekly',
+      installed: '5.3.1+'
+    })
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('reports a site on the latest release as current', async () => {
@@ -139,10 +155,25 @@ describe('checkForUpdate', () => {
       expect(await check).toEqual(cancelled)
     })
 
+    it('still offers the update when the size of the site cannot be measured', async () => {
+      const size = await measuredSize(projectPath, 20, (_path, _script, signal) =>
+        hang('', '', signal!)
+      )
+      expect(size).toBeUndefined()
+    })
+
+    it('cancels it while it reads the size of the site', async () => {
+      const read = vi.fn((_path: string, signal: AbortSignal) => hang('', '', signal) as never)
+      const check = checkForUpdate(projectPath, dockerUp, async () => 'v5.3.2', read)
+      await vi.waitFor(() => expect(read).toHaveBeenCalled())
+      await cancelUpdateCheck(projectPath)
+      expect(await check).toEqual(cancelled)
+    })
+
     it('stops it when a new check starts', async () => {
       const first = checkForUpdate(projectPath, dockerUp, hang)
       await vi.waitFor(() => expect(hang).toHaveBeenCalled())
-      const second = checkForUpdate(projectPath, dockerUp, async () => 'v5.3.2')
+      const second = checkForUpdate(projectPath, dockerUp, async () => 'v5.3.2', readSite)
       expect(await first).toEqual(cancelled)
       expect(await second).toMatchObject({ status: 'available' })
     })

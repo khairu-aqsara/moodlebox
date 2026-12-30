@@ -1,5 +1,5 @@
 import { Project, VersionsData, ProgressInfo, MoodleVersion } from '../types'
-import { promises as fs, createWriteStream, WriteStream } from 'fs'
+import { promises as fs, createWriteStream, existsSync, WriteStream } from 'fs'
 import { spawn, ChildProcess } from 'child_process'
 import { DockerService, ContainerStatusSummary } from './docker-service'
 import { ComposeGenerator, HOST_BIND_ADDRESS, bindPortsToLocalhost } from './compose-generator'
@@ -9,6 +9,19 @@ import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
 import { join, sep, resolve, dirname } from 'path'
 import { PROJECT_SYNC, PORTS } from '../constants'
+import type { UpdateResult } from '../types'
+import { stopHelpers } from './site-helpers'
+import {
+  interruptedUpdate,
+  restoreInterrupted,
+  updateFile,
+  updateSite,
+  type UpdateRequest
+} from './site-updater'
+import { checkForUpdate } from './update-check'
+
+const interruptedMessage = (update: { from: string }): string =>
+  `The update was interrupted. Select Retry to restore the site to ${update.from}.`
 
 interface ProjectStoreSchema {
   projects: Project[]
@@ -88,6 +101,21 @@ export class ProjectService {
   private readonly operationsInFlight = new Set<string>()
   private readonly SYNC_DEBOUNCE_MS = PROJECT_SYNC.DEBOUNCE_MS
   private readonly SYNC_COOLDOWN_MS = PROJECT_SYNC.COOLDOWN_MS
+
+  /** Projects that are updating or being restored. Nothing else may touch these. */
+  private readonly updating = new Set<string>()
+
+  /** Projects being deleted. A start that is cut off by this must not change them any more. */
+  private readonly deleting = new Set<string>()
+
+  /** True while a site is updating or being restored; quitting now would cut that off. */
+  isUpdating(): boolean {
+    return this.updating.size > 0
+  }
+
+  private assertNotUpdating(id: string): void {
+    if (this.updating.has(id)) throw new Error('An update is still running for this site.')
+  }
 
   private isSyncProtected(project: Project): boolean {
     return this.operationsInFlight.has(project.id)
@@ -304,8 +332,9 @@ export class ProjectService {
    * Internal method that performs the actual sync operation
    */
   private async performSync(): Promise<void> {
-    const projects = this.getAllProjects()
     this.lastSyncTime = Date.now()
+    await this.markInterruptedUpdates()
+    const projects = this.getAllProjects()
 
     if (projects.length === 0) {
       log.info('No projects to sync')
@@ -471,6 +500,22 @@ export class ProjectService {
     await Promise.all(syncPromises)
 
     log.info('Project state sync completed')
+  }
+
+  /**
+   * An update that was cut off can leave healthy containers with a half-upgraded site, so
+   * these sites get an error, which stays until the user selects Retry.
+   */
+  private async markInterruptedUpdates(): Promise<void> {
+    for (const project of this.getAllProjects()) {
+      if (this.isSyncProtected(project) || project.status === 'error') continue
+      const update = await interruptedUpdate(project.path).catch((error) => {
+        log.warn(`Could not check ${project.path} for an interrupted update:`, error)
+        return undefined
+      })
+      if (!update || this.isSyncProtected(project)) continue
+      this.showError(project.id, interruptedMessage(update))
+    }
   }
 
   getAllProjects(): Project[] {
@@ -815,6 +860,7 @@ export class ProjectService {
   }
 
   updateProject(id: string, updates: Partial<Project>): void {
+    if (this.deleting.has(id)) return
     const projects = this.getAllProjects()
     const updatedProjects = projects.map((p) => (p.id === id ? { ...p, ...updates } : p))
     this.store.set('projects', updatedProjects)
@@ -926,10 +972,15 @@ export class ProjectService {
   async deleteProject(id: string): Promise<void> {
     const project = this.getProject(id)
     if (!project) return
+    this.assertNotUpdating(id)
+    if (this.deleting.has(id)) return
 
+    this.updateProject(id, { status: 'deleting' })
     this.operationsInFlight.add(id)
+    this.deleting.add(id)
     try {
-      this.updateProject(id, { status: 'deleting' })
+      // A copy from before the app was closed could still be writing to the folder.
+      await stopHelpers(project.path).catch((error) => log.warn('Could not stop helpers:', error))
 
       // Stop and remove containers, volumes, and networks.
       // Without the folder there is no docker-compose.yml, so compose down cannot run.
@@ -963,6 +1014,7 @@ export class ProjectService {
         projects.filter((p) => p.id !== id)
       )
     } finally {
+      this.deleting.delete(id)
       this.operationsInFlight.delete(id)
     }
   }
@@ -996,21 +1048,19 @@ export class ProjectService {
   async startProject(id: string, sendLog?: (log: string) => void): Promise<void> {
     const project = this.getProject(id)
     if (!project) throw new Error('Project not found')
+    if (this.operationsInFlight.has(id)) {
+      throw new Error('Another operation is still running for this site.')
+    }
     this.operationsInFlight.add(id)
+    // Checked before anything else can run, so Stop and Delete can't get in before the restore.
+    if (existsSync(updateFile(project.path))) this.updating.add(id)
     const startLog = await openStartLog(project.path)
     const onLog = (line: string): void => {
       startLog?.write(line.endsWith('\n') ? line : `${line}\n`)
       sendLog?.(line)
     }
     try {
-      // Get version data — support both "5.2" (new) and "5.2.0" (legacy) stored formats
-      const version = this.versionsData?.releases.find(
-        (r) =>
-          r.version === project.moodleVersion || project.moodleVersion.startsWith(r.version + '.')
-      )
-      if (!version) {
-        throw new Error(`Version ${project.moodleVersion} not found`)
-      }
+      const version = this.findVersion(project)
 
       // Check Docker daemon
       const dockerAvailable = await this.dockerService.checkDockerInstalled()
@@ -1030,6 +1080,8 @@ export class ProjectService {
         onLog?.(`❌ ${errorMsg}`)
         return
       }
+
+      if (!(await this.restoreIfInterrupted(project, onLog))) return
 
       try {
         // Update status callback
@@ -1066,13 +1118,174 @@ export class ProjectService {
       }
     } finally {
       startLog?.end()
+      this.updating.delete(id)
+      if (!this.deleting.has(id)) this.operationsInFlight.delete(id)
+    }
+  }
+
+  /** Version data, for both "5.2" (new) and "5.2.0" (legacy) stored formats */
+  private findVersion(project: Project): MoodleVersion {
+    const version = this.versionsData?.releases.find(
+      (r) =>
+        r.version === project.moodleVersion || project.moodleVersion.startsWith(r.version + '.')
+    )
+    if (!version) throw new Error(`Version ${project.moodleVersion} not found`)
+    return version
+  }
+
+  private showUpdateStep(id: string, progress: ProgressInfo): void {
+    this.updateProject(id, {
+      status: 'updating',
+      statusDetail: progress.message,
+      errorMessage: undefined,
+      progress
+    })
+  }
+
+  private showError(id: string, error: unknown): void {
+    this.updateProject(id, {
+      status: 'error',
+      errorMessage: error instanceof Error ? error.message : String(error),
+      statusDetail: undefined,
+      progress: undefined
+    })
+  }
+
+  private async updateSteps(
+    project: Project,
+    onLog: (line: string) => void
+  ): Promise<Parameters<typeof updateSite>[1]> {
+    const { createUpdateSteps } = await import('./update-steps')
+    return createUpdateSteps(project, (step) => this.showUpdateStep(project.id, step), onLog)
+  }
+
+  /** Returns false when the site had an interrupted update and could not be restored. */
+  private async restoreIfInterrupted(
+    project: Project,
+    onLog: (line: string) => void
+  ): Promise<boolean> {
+    try {
+      if (!(await interruptedUpdate(project.path))) return true
+      const onStep: UpdateRequest['onStep'] = (phase, message) =>
+        this.showUpdateStep(project.id, { phase, message })
+      onStep('restore', 'Restoring the site...')
+      await restoreInterrupted(
+        { path: project.path, onStep, onLog },
+        await this.updateSteps(project, onLog)
+      )
+      this.updating.delete(project.id)
+      return true
+    } catch (error) {
+      this.showError(project.id, error)
+      return false
+    }
+  }
+
+  /**
+   * Update a site to the latest point release of its Moodle version
+   *
+   * The site ends up updated and running, or as it was before. Only when the site could not
+   * be restored does it get the status error; Retry then restores it again.
+   *
+   * @param id - Project ID to update
+   * @param sendLog - Optional callback for log messages during the update
+   * @returns How the update ended
+   * @throws {Error} If the site is missing, busy or in error
+   */
+  async updateSite(id: string, sendLog?: (log: string) => void): Promise<UpdateResult> {
+    const project = this.getProject(id)
+    if (!project) throw new Error('Project not found')
+    if (this.operationsInFlight.has(id)) {
+      throw new Error('Another operation is still running for this site.')
+    }
+    const before = project.status
+    if (before !== 'ready' && before !== 'stopped') {
+      throw new Error('Only a running or stopped site can be updated.')
+    }
+    const version = this.findVersion(project)
+
+    this.operationsInFlight.add(id)
+    this.updating.add(id)
+    try {
+      const interrupted = await interruptedUpdate(project.path)
+      // An update would replace the snapshot that this site still needs.
+      if (interrupted) throw new Error(interruptedMessage(interrupted))
+    } catch (error) {
+      this.updating.delete(id)
+      this.operationsInFlight.delete(id)
+      throw error
+    }
+    let updateLog: WriteStream | null = null
+    try {
+      this.showUpdateStep(id, { phase: 'prepare', message: 'Preparing the update...' })
+      const check = await checkForUpdate(
+        project.path,
+        () => this.checkDocker(),
+        undefined,
+        // Only the dialog needs these.
+        async () => ({ switchesToGit: false })
+      )
+      if (check.status !== 'available') {
+        this.showSettled(id, before, check)
+        return check
+      }
+
+      updateLog = await openStartLog(project.path)
+      const onLog = (line: string): void => {
+        updateLog?.write(line.endsWith('\n') ? line : `${line}\n`)
+        sendLog?.(line)
+      }
+      const outcome = await updateSite(
+        {
+          path: project.path,
+          from: check.installed,
+          to: check.latest,
+          composer: !!version.composer,
+          wasRunning: before === 'ready',
+          onStep: (phase, message) => this.showUpdateStep(id, { phase, message }),
+          onLog
+        },
+        await this.updateSteps(project, onLog)
+      )
+
+      const ran = outcome.status === 'updated' || outcome.status === 'restored'
+      this.showSettled(id, ran ? 'ready' : before, outcome)
+      return outcome
+    } catch (error) {
+      log.error(`Update of project ${project.name} failed:`, error)
+      this.showError(id, error)
+      return { status: 'error' }
+    } finally {
+      updateLog?.end()
+      this.updating.delete(id)
       this.operationsInFlight.delete(id)
     }
+  }
+
+  clearUpdateResult(id: string): void {
+    this.updateProject(id, { updateResult: undefined })
+  }
+
+  private showSettled(id: string, status: 'ready' | 'stopped', result: UpdateResult): void {
+    const port = this.getProject(id)?.port
+    this.updateProject(id, {
+      status,
+      statusDetail: status === 'ready' ? `Ready at http://localhost:${port}` : undefined,
+      errorMessage: undefined,
+      progress: undefined,
+      // The card itself shows that a site was updated.
+      updateResult: result.status === 'updated' ? undefined : result,
+      lastUsed: new Date().toISOString()
+    })
   }
 
   async stopProject(id: string): Promise<void> {
     const project = this.getProject(id)
     if (!project) throw new Error('Project not found')
+    this.assertNotUpdating(id)
+    if (this.operationsInFlight.has(id)) {
+      throw new Error('Another operation is still running for this site.')
+    }
     this.operationsInFlight.add(id)
     try {
       // Set status to stopping
@@ -1082,7 +1295,9 @@ export class ProjectService {
       const lifecycleManager = new LifecycleManager()
 
       await lifecycleManager.stopProject(project)
-      this.updateProject(id, { status: 'stopped' })
+      const interrupted = await interruptedUpdate(project.path).catch(() => undefined)
+      if (interrupted) this.showError(id, interruptedMessage(interrupted))
+      else this.updateProject(id, { status: 'stopped' })
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err)
       log.error(`Failed to stop project ${project.name}:`, err)
@@ -1168,7 +1383,7 @@ export class ProjectService {
     }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)))
 
     if (!startLog) return containerLogs
-    return `=== Last start ===\n${startLog}\n=== Container logs ===\n${containerLogs}`
+    return `=== Last start or update ===\n${startLog}\n=== Container logs ===\n${containerLogs}`
   }
 
   private async createConfigFiles(

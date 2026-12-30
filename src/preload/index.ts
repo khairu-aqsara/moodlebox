@@ -19,6 +19,7 @@ export interface Project {
     | 'ready'
     | 'stopped'
     | 'stopping'
+    | 'updating'
     | 'deleting'
     | 'error'
   path: string
@@ -75,7 +76,9 @@ const api = {
     getLogs: (id: string) => ipcRenderer.invoke('projects:getLogs', id),
     getInstalledRelease: (id: string) => ipcRenderer.invoke('projects:getInstalledRelease', id),
     checkForUpdate: (id: string) => ipcRenderer.invoke('projects:checkForUpdate', id),
-    cancelUpdateCheck: (id: string) => ipcRenderer.invoke('projects:cancelUpdateCheck', id)
+    cancelUpdateCheck: (id: string) => ipcRenderer.invoke('projects:cancelUpdateCheck', id),
+    update: (id: string) => ipcRenderer.invoke('projects:update', id),
+    clearUpdateResult: (id: string) => ipcRenderer.invoke('projects:clearUpdateResult', id)
   },
   app: {
     getLogPath: () => ipcRenderer.invoke('app:getLogPath'),

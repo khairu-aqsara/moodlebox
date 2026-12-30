@@ -16,7 +16,9 @@ const project: Project = {
 }
 
 const getInstalledRelease = vi.fn()
-const checkForUpdate = vi.fn(() => new Promise(() => {}))
+const checkForUpdate = vi.fn<() => Promise<unknown>>(() => new Promise(() => {}))
+const update = vi.fn()
+const clearUpdateResult = vi.fn()
 
 const show = async (changes: Partial<Project> = {}): Promise<void> => {
   // act waits for the installed release, which the card reads when it appears
@@ -38,7 +40,13 @@ const label = (button: HTMLElement): string =>
 beforeEach(() => {
   getInstalledRelease.mockResolvedValue({ release: '5.3.1', buildDate: '2026-11-12' })
   vi.stubGlobal('api', {
-    projects: { getInstalledRelease, checkForUpdate, cancelUpdateCheck: vi.fn() }
+    projects: {
+      getInstalledRelease,
+      checkForUpdate,
+      cancelUpdateCheck: vi.fn(),
+      update,
+      clearUpdateResult
+    }
   })
 })
 
@@ -106,6 +114,69 @@ describe('ProjectCard buttons', () => {
       ])
     }
   )
+
+  it('turns off everything that changes the site while it is updating', async () => {
+    await show({ status: 'updating' })
+    expect(buttons()).toEqual([
+      'View Logs',
+      'Open Folder',
+      'Updating… (off)',
+      'Check for updates (off)',
+      'Delete Project (off)'
+    ])
+  })
+
+  it.each([
+    ['prepare', 'Preparing update'],
+    ['snapshot', 'Saving snapshot'],
+    ['code', 'Updating code'],
+    ['upgrade', 'Upgrading Moodle'],
+    ['restore', 'Restoring site']
+  ])('names the update step %s', async (phase, text) => {
+    await show({ status: 'updating', progress: { phase } })
+    expect(screen.getByText(text)).toBeTruthy()
+  })
+
+  describe('update', () => {
+    const start = async (): Promise<void> => {
+      await show()
+      fireEvent.click(screen.getByLabelText('Check for updates'))
+      const button = await screen.findByText('Update to 5.3.2', { selector: 'button' })
+      await act(async () => {
+        fireEvent.click(button)
+      })
+    }
+    beforeEach(() => {
+      checkForUpdate.mockResolvedValueOnce({
+        status: 'available',
+        installed: '5.3.1',
+        latest: '5.3.2',
+        branch: '5.3',
+        snapshotBytes: 1,
+        switchesToGit: false
+      })
+    })
+
+    it('closes the dialog and stays quiet when the update worked', async () => {
+      update.mockResolvedValue({ status: 'updated' })
+      await start()
+      expect(update).toHaveBeenCalledWith('p1')
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('shows a result that is waiting, until the user closes it', async () => {
+      await show({ updateResult: { status: 'restored', installed: '5.3.1' } })
+      expect(screen.getByRole('dialog').textContent).toContain('restored to 5.3.1')
+      fireEvent.click(screen.getByText('Close', { selector: 'button' }))
+      expect(clearUpdateResult).toHaveBeenCalledWith('p1')
+    })
+
+    it('leaves a failed restore to the error on the card', async () => {
+      update.mockResolvedValue({ status: 'error' })
+      await start()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+  })
 
   it('turns Check for updates off until the site has Moodle code', async () => {
     getInstalledRelease.mockResolvedValue(undefined)

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
 import { spawn } from 'child_process'
 import { promises as fs } from 'fs'
-import { FINALISE_SITE_PHP, MoodleInstaller } from './moodle-installer'
+import { composerInstallArgs, FINALISE_SITE_PHP, MoodleInstaller } from './moodle-installer'
 
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
 vi.mock('fs', () => ({ promises: { readFile: vi.fn() } }))
@@ -115,5 +115,55 @@ describe('MoodleInstaller.isInstalled', () => {
 
     await expect(new MoodleInstaller().isInstalled('/site')).rejects.toThrow('ENOENT')
     expect(spawnMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('updating a site', () => {
+  it('stops a command that writes nothing for a long time', async () => {
+    vi.useFakeTimers()
+    const proc = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn(() => proc.emit('close', null))
+    })
+    vi.mocked(spawn).mockReturnValue(proc as never)
+    const upgrade = new MoodleInstaller().upgrade('/tmp')
+    const failed = expect(upgrade).rejects.toThrow('no output')
+    vi.advanceTimersByTime(29 * 60_000)
+    proc.stdout.emit('data', Buffer.from('mod_forum'))
+    vi.advanceTimersByTime(29 * 60_000)
+    expect(proc.kill).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(60_000)
+    expect(proc.kill).toHaveBeenCalled()
+    await failed
+    vi.useRealTimers()
+  })
+
+  it('has no time limit for a first installation, which nothing would clean up', async () => {
+    vi.useFakeTimers()
+    vi.mocked(spawn).mockClear()
+    const proc = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn()
+    })
+    vi.mocked(spawn).mockReturnValue(proc as never)
+    void new MoodleInstaller().fixPermissions('/tmp')
+    vi.advanceTimersByTime(120 * 60_000)
+    expect(proc.kill).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['keeps', '{"packages": [], "dev": true}', false],
+    ['leaves out', '{"packages": [], "dev": false}', true]
+  ])('%s the test tools as they are in the site', async (_case, installed, noDev) => {
+    vi.mocked(fs.readFile).mockResolvedValue(installed)
+    expect((await composerInstallArgs('/tmp')).includes('--no-dev')).toBe(noDev)
+  })
+
+  it('leaves out the test tools in a new site', async () => {
+    vi.mocked(fs.readFile).mockRejectedValue(new Error('missing'))
+    expect(await composerInstallArgs('/tmp')).toContain('--no-dev')
   })
 })

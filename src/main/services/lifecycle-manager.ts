@@ -26,6 +26,25 @@ function reportStep(
   onStatusUpdate(status, undefined, message, { phase, message })
 }
 
+/** The first page after an update can be slow, because Moodle rebuilds its caches. */
+const REQUEST_TIMEOUT_MS = 10_000
+
+/**
+ * 303 is Moodle's redirect. In maintenance mode Moodle answers 503 with a Retry-After header;
+ * a site that is broken answers without it.
+ */
+export function isSiteUp(response: Response): boolean {
+  if (response.ok || response.status === 303) return true
+  return response.status === 503 && response.headers.has('Retry-After')
+}
+
+/** The site's code can put a link in moodledata, so the file is always created new. */
+export async function writeCronMarker(path: string): Promise<void> {
+  const marker = join(path, 'moodledata', CRON_READY_MARKER)
+  await fs.rm(marker, { force: true })
+  await fs.writeFile(marker, '', { flag: 'wx' })
+}
+
 export class LifecycleManager {
   private installer: MoodleInstaller
   private dockerService: DockerService
@@ -146,12 +165,9 @@ export class LifecycleManager {
     await this.startAndInstall(project, version, onStatusUpdate, onLog)
   }
 
-  /**
-   * Common flow: Start containers, check if Moodle is installed, install if needed
-   */
-  private async startAndInstall(
+  /** Start the containers and wait for the database. */
+  async startContainers(
     project: Project,
-    version: MoodleVersion,
     onStatusUpdate: (
       status: Project['status'],
       errorMessage?: string,
@@ -160,7 +176,7 @@ export class LifecycleManager {
     ) => void,
     onLog?: (log: string) => void
   ): Promise<void> {
-    // 1. Starting - Launch containers
+    // Launch containers
     reportStep(onStatusUpdate, 'starting', 'containers', 'Starting Docker containers...')
     onLog?.('🐳 Starting Docker containers...')
 
@@ -184,21 +200,62 @@ export class LifecycleManager {
       onStderr: watchComposeOutput
     })
 
-    // 2. Waiting - Wait for database
+    // Wait for database
     reportStep(onStatusUpdate, 'waiting', 'database', 'Waiting for database to be ready...')
     onLog?.('⏳ Waiting for database to be ready...')
 
     await this.dockerService.waitForHealthy('db', project.path)
     onLog?.('✓ Database is ready')
+  }
 
-    // 3. Check if Moodle is installed (inside running container)
+  /** Let cron run, and wait until the site responds. Moodle must be installed. */
+  async finishStart(
+    project: Project,
+    onStatusUpdate: (
+      status: Project['status'],
+      errorMessage?: string,
+      statusDetail?: string,
+      progress?: ProgressInfo
+    ) => void,
+    onLog?: (log: string) => void
+  ): Promise<void> {
+    // Let the cron container start running scheduled tasks
+    await writeCronMarker(project.path)
+
+    // Wait for HTTP
+    reportStep(onStatusUpdate, 'starting', 'webserver', 'Waiting for Moodle web server...')
+    onLog?.('⏳ Waiting for Moodle web server...')
+    await this.waitForHttp(project.port, onLog)
+
+    onStatusUpdate('ready', undefined, `Ready at http://localhost:${project.port}`)
+    onLog?.(`✅ Moodle is ready at http://localhost:${project.port}`)
+    onLog?.(`👤 Login with: admin / admin`)
+  }
+
+  /**
+   * Common flow: Start containers, check if Moodle is installed, install if needed
+   */
+  private async startAndInstall(
+    project: Project,
+    version: MoodleVersion,
+    onStatusUpdate: (
+      status: Project['status'],
+      errorMessage?: string,
+      statusDetail?: string,
+      progress?: ProgressInfo
+    ) => void,
+    onLog?: (log: string) => void
+  ): Promise<void> {
+    await this.startContainers(project, onStatusUpdate, onLog)
+
+    // 1. Check if Moodle is installed (inside running container)
     reportStep(onStatusUpdate, 'waiting', 'database', 'Checking Moodle installation status...')
     onLog?.('🔍 Checking Moodle installation status...')
 
     const alreadyInstalled = await this.installer.isInstalled(project.path)
 
     if (!alreadyInstalled) {
-      // 4. Installing - Create config and run Moodle CLI install
+      // 2. Installing - Create config and run Moodle CLI install
       reportStep(
         onStatusUpdate,
         'installing',
@@ -213,7 +270,7 @@ export class LifecycleManager {
       await this.installer.install(project.path, project.name, project.port, version, onLog)
       onLog?.('✓ Moodle installed successfully')
 
-      // 5. Restore sample course
+      // 3. Restore sample course
       reportStep(onStatusUpdate, 'installing', 'course', 'Restoring sample course...')
       onLog?.('📚 Restoring sample course...')
       try {
@@ -230,17 +287,7 @@ export class LifecycleManager {
       onLog?.('✓ Moodle already installed, skipping installation')
     }
 
-    // 6. Let the cron container start running scheduled tasks
-    await fs.writeFile(join(project.path, 'moodledata', CRON_READY_MARKER), '')
-
-    // 7. Ready - Wait for HTTP
-    reportStep(onStatusUpdate, 'starting', 'webserver', 'Waiting for Moodle web server...')
-    onLog?.('⏳ Waiting for Moodle web server...')
-    await this.waitForHttp(project.port, onLog)
-
-    onStatusUpdate('ready', undefined, `Ready at http://localhost:${project.port}`)
-    onLog?.(`✅ Moodle is ready at http://localhost:${project.port}`)
-    onLog?.(`👤 Login with: admin / admin`)
+    await this.finishStart(project, onStatusUpdate, onLog)
   }
 
   /**
@@ -277,7 +324,7 @@ export class LifecycleManager {
         try {
           // Use AbortController for proper timeout handling
           const controller = new AbortController()
-          timeoutId = setTimeout(() => controller.abort(), 2000)
+          timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
 
           const response = await fetch(url, {
             signal: controller.signal,
@@ -293,10 +340,7 @@ export class LifecycleManager {
 
           onLog?.(`  Attempt ${attempts}: Got HTTP ${response.status}`)
 
-          if (response.ok || response.status === 303) {
-            // 303 is Moodle's redirect, which means it's up
-            return
-          }
+          if (isSiteUp(response)) return
         } catch (err: unknown) {
           if (timeoutId) {
             clearTimeout(timeoutId)

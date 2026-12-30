@@ -1,0 +1,204 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { execFile } from 'child_process'
+import { promises as fs } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { promisify } from 'util'
+import {
+  createSnapshot,
+  readSnapshot,
+  checkFolders,
+  restoreSnapshot,
+  runProjectShell,
+  shellCommand,
+  snapshotSize,
+  type ShellRunner
+} from './snapshot'
+
+vi.mock('electron-log', () => ({
+  default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+}))
+
+/** Runs the real script in the test folder, as the app does on macOS. */
+const run: ShellRunner = async (cwd, script) =>
+  (await promisify(execFile)('/bin/sh', ['-c', script], { cwd })).stdout
+
+const meta = { release: '5.3.1', commit: 'a'.repeat(40), createdAt: '2026-12-30T01:00:00.000Z' }
+
+describe('site snapshots', () => {
+  let path: string
+  const write = async (file: string, text: string): Promise<void> => {
+    await fs.mkdir(join(path, file, '..'), { recursive: true })
+    await fs.writeFile(join(path, file), text)
+  }
+  const read = (file: string): Promise<string> => fs.readFile(join(path, file), 'utf8')
+  const missing = (file: string): Promise<unknown> =>
+    expect(fs.access(join(path, file))).rejects.toThrow()
+
+  beforeEach(async () => {
+    path = await fs.mkdtemp(join(tmpdir(), 'moodledocks snapshot-'))
+    await write('moodledata/filedir/aa/file', 'file 1')
+    await write('mysql_data/ibdata1', 'database 1')
+    await fs.symlink('/var/run/mysqld/mysqld.sock', join(path, 'mysql_data', 'mysql.sock'))
+    await write('docker-compose.yml', 'compose 1')
+    await write('moodlecode/vendor/autoload.php', 'vendor 1')
+    await write('moodlecode/version.php', 'code')
+  })
+  afterEach(() => fs.rm(path, { recursive: true, force: true }))
+
+  it("saves the site's data, settings and Composer files, but not its code", async () => {
+    await createSnapshot(path, meta, run)
+    expect(await read('.snapshot/moodledata/filedir/aa/file')).toBe('file 1')
+    expect(await read('.snapshot/mysql_data/ibdata1')).toBe('database 1')
+    expect(await read('.snapshot/docker-compose.yml')).toBe('compose 1')
+    expect(await read('.snapshot/moodlecode/vendor/autoload.php')).toBe('vendor 1')
+    expect(await fs.readlink(join(path, '.snapshot/mysql_data/mysql.sock'))).toBe(
+      '/var/run/mysqld/mysqld.sock'
+    )
+    await missing('.snapshot/moodlecode/version.php')
+    expect(await readSnapshot(path)).toEqual(meta)
+  })
+
+  it('replaces the previous snapshot', async () => {
+    await createSnapshot(path, meta, run)
+    await write('mysql_data/ibdata1', 'database 2')
+    await createSnapshot(path, { ...meta, release: '5.3.2' }, run)
+    expect(await read('.snapshot/mysql_data/ibdata1')).toBe('database 2')
+    expect((await readSnapshot(path))?.release).toBe('5.3.2')
+    expect((await fs.readdir(path)).filter((name) => name.startsWith('.'))).toEqual(['.snapshot'])
+  })
+
+  it('keeps the previous snapshot when a new one fails', async () => {
+    await createSnapshot(path, meta, run)
+    const failing: ShellRunner = (cwd, script) => run(cwd, script.replaceAll('cp -', 'false -'))
+    await expect(createSnapshot(path, { ...meta, release: '5.3.2' }, failing)).rejects.toThrow()
+    expect(await readSnapshot(path)).toEqual(meta)
+    await missing('.snapshot.partial')
+  })
+
+  it('puts everything back, removes newer files and keeps the snapshot', async () => {
+    await createSnapshot(path, meta, run)
+    await write('mysql_data/ibdata1', 'upgraded')
+    await write('moodledata/new', 'new')
+    await write('docker-compose.yml', 'compose 2')
+    await write('moodlecode/vendor/new.php', 'vendor 2')
+    for (let round = 0; round < 2; round++) {
+      await restoreSnapshot(path, run)
+      expect(await read('mysql_data/ibdata1')).toBe('database 1')
+      expect(await read('docker-compose.yml')).toBe('compose 1')
+      expect(await read('moodlecode/vendor/autoload.php')).toBe('vendor 1')
+      expect(await read('moodlecode/version.php')).toBe('code')
+      await missing('moodledata/new')
+      await missing('moodlecode/vendor/new.php')
+      expect(await readSnapshot(path)).toEqual(meta)
+    }
+  })
+
+  it('finishes a restore that was cut off halfway', async () => {
+    await createSnapshot(path, meta, run)
+    await fs.rm(join(path, 'mysql_data'), { recursive: true })
+    await write('moodledata/half', 'half')
+    await restoreSnapshot(path, run)
+    expect(await read('mysql_data/ibdata1')).toBe('database 1')
+    await missing('moodledata/half')
+  })
+
+  it('frees the space of the damaged data before it copies the snapshot back', async () => {
+    await createSnapshot(path, meta, run)
+    let script = ''
+    await restoreSnapshot(path, async (_cwd, text) => ((script = text), ''))
+    expect(script.indexOf('rm -rf mysql_data')).toBeLessThan(
+      script.indexOf('.snapshot/mysql_data mysql_data')
+    )
+  })
+
+  it('never leaves the site without a compose file, which stopping the site needs', async () => {
+    await createSnapshot(path, meta, run)
+    await restoreSnapshot(path, async (cwd, script) => {
+      expect(script).not.toMatch(/rm -rf docker-compose\.yml/)
+      return run(cwd, script)
+    })
+    expect(await read('docker-compose.yml')).toBe('compose 1')
+  })
+
+  it('removes Composer files that the site did not have before', async () => {
+    await fs.rm(join(path, 'moodlecode/vendor'), { recursive: true })
+    await createSnapshot(path, meta, run)
+    await write('moodlecode/vendor/autoload.php', 'vendor 2')
+    await restoreSnapshot(path, run)
+    await missing('moodlecode/vendor')
+  })
+
+  it('changes nothing when there is no snapshot', async () => {
+    await expect(restoreSnapshot(path, run)).rejects.toThrow('No snapshot')
+    expect(await read('mysql_data/ibdata1')).toBe('database 1')
+    expect(await readSnapshot(path)).toBeUndefined()
+  })
+
+  it('measures what a snapshot would hold, in bytes', async () => {
+    await write('moodledata/big', 'x'.repeat(2_000_000))
+    await write('moodlecode/lib/huge', 'x'.repeat(5_000_000))
+    const size = await snapshotSize(path, run)
+    expect(size).toBeGreaterThan(2_000_000)
+    expect(size).toBeLessThan(4_000_000)
+  })
+})
+
+describe('checkFolders', () => {
+  let path: string
+  beforeEach(async () => {
+    path = await fs.mkdtemp(join(tmpdir(), 'moodledocks-folders-'))
+    for (const folder of ['moodlecode', 'moodledata', 'mysql_data']) {
+      await fs.mkdir(join(path, folder))
+    }
+  })
+  afterEach(() => fs.rm(path, { recursive: true, force: true }))
+
+  it('accepts a normal site, with or without Composer files', async () => {
+    await checkFolders(path)
+    await fs.mkdir(join(path, 'moodlecode', 'vendor'))
+    await checkFolders(path)
+  })
+
+  it.each(['moodledata', 'mysql_data', 'moodlecode', 'moodlecode/vendor'])(
+    'refuses a site whose %s is a link, because a snapshot would miss its files',
+    async (folder) => {
+      await fs.rm(join(path, folder), { recursive: true, force: true })
+      await fs.symlink(tmpdir(), join(path, folder))
+      await expect(checkFolders(path)).rejects.toThrow(`${folder} is a link`)
+    }
+  )
+
+  it('refuses a site without its database folder', async () => {
+    await fs.rm(join(path, 'mysql_data'), { recursive: true })
+    await expect(checkFolders(path)).rejects.toThrow('mysql_data')
+  })
+})
+
+describe('runProjectShell', () => {
+  it.runIf(process.platform === 'darwin')('stops when it is cancelled', async () => {
+    const started = Date.now()
+    await expect(runProjectShell(tmpdir(), 'sleep 20', AbortSignal.timeout(100))).rejects.toThrow()
+    expect(Date.now() - started).toBeLessThan(5000)
+  })
+})
+
+describe('shellCommand', () => {
+  it('runs on the computer on macOS, where a copy shares its disk space', () => {
+    expect(shellCommand('/sites/demo', 'true', 'darwin', 'copy-1')).toEqual({
+      command: '/bin/sh',
+      args: ['-c', 'true', 'copy-1']
+    })
+  })
+
+  it.each(['linux', 'win32'] as const)(
+    'runs in the container on %s, where the database files belong to another user',
+    (platform) => {
+      const { command, args } = shellCommand('/sites/demo', 'true', platform, 'copy-1')
+      expect(command).toBe('docker')
+      expect(args).toContain('/sites/demo:/project')
+      expect(args[args.indexOf('--workdir') + 1]).toBe('/project')
+      expect(args.slice(args.indexOf('moodle') + 1)).toEqual(['-c', 'true'])
+    }
+  )
+})

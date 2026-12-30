@@ -9,6 +9,8 @@ interface ProjectStore {
   deleteProject: (id: string) => Promise<void>
   startProject: (id: string) => Promise<void>
   stopProject: (id: string) => Promise<void>
+  updateSite: (id: string) => Promise<void>
+  clearUpdateResult: (id: string) => Promise<void>
   openFolder: (id: string) => Promise<void>
   openBrowser: (port: number) => Promise<void>
 }
@@ -81,6 +83,13 @@ export const useProjectStore = create<ProjectStore>((set) => ({
       throw error
     }
   },
+
+  updateSite: async (id) => {
+    // The result comes with the project, so it isn't lost when the window is closed.
+    await window.api.projects.update(id)
+  },
+
+  clearUpdateResult: (id) => window.api.projects.clearUpdateResult(id),
 
   openFolder: async (id) => {
     try {
