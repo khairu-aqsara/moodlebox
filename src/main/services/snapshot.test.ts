@@ -8,6 +8,11 @@ import {
   createSnapshot,
   readSnapshot,
   checkFolders,
+  codeArchive,
+  deleteSnapshot,
+  savedSnapshotSize,
+  undoSnapshotCompose,
+  withSnapshotCompose,
   restoreSettings,
   restoreSnapshot,
   runProjectShell,
@@ -60,6 +65,93 @@ describe('site snapshots', () => {
     )
     await missing('.snapshot/moodlecode/version.php')
     expect(await readSnapshot(path)).toEqual(meta)
+  })
+
+  it('keeps the archive of the code in the snapshot', async () => {
+    await createSnapshot(path, meta, run, (archive) => fs.writeFile(archive, 'add-ons'))
+    expect(await fs.readFile(codeArchive(path), 'utf8')).toBe('add-ons')
+  })
+
+  it('keeps the previous snapshot when the code cannot be saved', async () => {
+    await createSnapshot(path, meta, run)
+    const save = (): Promise<void> => Promise.reject(new Error('disk full'))
+    await expect(createSnapshot(path, { ...meta, release: '5.3.2' }, run, save)).rejects.toThrow(
+      'disk full'
+    )
+    expect((await readSnapshot(path))?.release).toBe('5.3.1')
+    await missing('.snapshot.partial')
+  })
+
+  it('deletes the snapshot and what is left of others, and nothing else', async () => {
+    await createSnapshot(path, meta, run)
+    await write('.snapshot.partial/snapshot.json', 'cut off')
+    await write('.snapshot.old/snapshot.json', 'old')
+    const before = (await fs.readdir(path)).filter((name) => !name.startsWith('.snapshot'))
+    await deleteSnapshot(path, run)
+    expect((await fs.readdir(path)).sort()).toEqual(before.sort())
+    await deleteSnapshot(path, run)
+  })
+
+  it('measures the snapshot itself', async () => {
+    await createSnapshot(path, meta, run)
+    await fs.rm(join(path, 'moodledata'), { recursive: true })
+    await fs.writeFile(join(path, '.snapshot', 'code.tar'), Buffer.alloc(500_000))
+    expect(await savedSnapshotSize(path, run)).toBeGreaterThan(500_000)
+  })
+
+  it('restores a site whose data folder is missing, but never one that is a link', async () => {
+    await fs.rm(join(path, 'mysql_data'), { recursive: true })
+    await expect(checkFolders(path)).rejects.toThrow('ENOENT')
+    await checkFolders(path, true)
+    await fs.symlink('/tmp', join(path, 'mysql_data'))
+    await expect(checkFolders(path, true)).rejects.toThrow('is a link')
+  })
+
+  describe('withSnapshotCompose', () => {
+    const files = async (): Promise<string[]> =>
+      (await fs.readdir(path)).filter((name) => name.startsWith('docker-compose'))
+    beforeEach(async () => {
+      await createSnapshot(path, meta, run)
+      await write('docker-compose.yml', 'broken: [')
+    })
+
+    it("checks with the snapshot's file, and keeps it when the restore goes on", async () => {
+      await withSnapshotCompose(path, async () => {
+        expect(await read('docker-compose.yml')).toBe('compose 1')
+      })
+      expect(await read('docker-compose.yml')).toBe('compose 1')
+      expect(await files()).toEqual(['docker-compose.yml'])
+    })
+
+    it("gives the user's file back when a check fails", async () => {
+      const checks = (): Promise<void> => Promise.reject(new Error('refused'))
+      await expect(withSnapshotCompose(path, checks)).rejects.toThrow('refused')
+      expect(await read('docker-compose.yml')).toBe('broken: [')
+      expect(await files()).toEqual(['docker-compose.yml'])
+    })
+
+    it('can give the file back after the app was closed during the checks', async () => {
+      const closed = withSnapshotCompose(path, () => new Promise(() => {}))
+      await vi.waitFor(async () => expect(await read('docker-compose.yml')).toBe('compose 1'))
+      void closed
+      await undoSnapshotCompose(path)
+      expect(await read('docker-compose.yml')).toBe('broken: [')
+      expect(await files()).toEqual(['docker-compose.yml'])
+      await undoSnapshotCompose(path)
+      expect(await read('docker-compose.yml')).toBe('broken: [')
+    })
+
+    it('leaves no old file behind once the settings are restored', async () => {
+      await write('docker-compose.yml.before-restore', 'broken: [')
+      await restoreSettings(path, run)
+      expect(await files()).toEqual(['docker-compose.yml'])
+    })
+
+    it('works when the file is gone', async () => {
+      await fs.rm(join(path, 'docker-compose.yml'))
+      await withSnapshotCompose(path, async () => {})
+      expect(await read('docker-compose.yml')).toBe('compose 1')
+    })
   })
 
   it('replaces the previous snapshot', async () => {

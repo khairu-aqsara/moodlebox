@@ -175,7 +175,7 @@ export async function checkOut(
 }
 
 /** Everything in the code folder that isn't in git: add-ons and other files of the user. */
-async function ownFiles(path: string, run: GitRunner): Promise<string[]> {
+export async function ownFiles(path: string, run: GitRunner = runSiteGit): Promise<string[]> {
   const options = ['--others', '--directory', '--no-empty-directory']
   // Only Moodle's own ignore file counts: people list their add-ons in .git/info/exclude.
   const args = ['ls-files', ...options, '--exclude-per-directory=.gitignore', '-z']
@@ -183,6 +183,113 @@ async function ownFiles(path: string, run: GitRunner): Promise<string[]> {
     .split('\0')
     .filter((file) => file && !file.startsWith('.'))
     .map((file) => file.replace(/\/$/, ''))
+}
+
+// The Composer files have their own place in a snapshot. Developer tools can be very large, so
+// a snapshot leaves them out and a restore leaves them alone.
+const NOT_OWN = ['vendor', 'node_modules']
+
+/** Add-ons that the user added to the site's git repository as repositories of their own. */
+async function submodules(path: string, run: GitRunner): Promise<string[]> {
+  return (await gitOutput(path, ['ls-files', '--stage', '-z'], run))
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+}
+
+/** Files that are not in git, also what a .gitignore hides: it can list an add-on. */
+async function ownFilesOnDisk(path: string, run: GitRunner): Promise<string[]> {
+  const args = ['ls-files', '--others', '--directory', '--no-empty-directory', '-z']
+  return (await gitOutput(path, args, run))
+    .split('\0')
+    .map((file) => file.replace(/\/$/, ''))
+    .filter((file) => file && !NOT_OWN.includes(file))
+}
+
+/** Everything in the code folder that git can't bring back. */
+export const ownCode = async (path: string, run: GitRunner): Promise<string[]> => [
+  ...(await ownFilesOnDisk(path, run)),
+  ...(await submodules(path, run))
+]
+
+/** Files whose changes git doesn't report, because the user told it to ignore them. */
+async function flaggedFiles(path: string, run: GitRunner): Promise<string[]> {
+  return (await gitOutput(path, ['ls-files', '-v', '-z'], run))
+    .split('\0')
+    .filter((entry) => /^[a-zS] /.test(entry))
+    .map((entry) => entry.slice(2))
+}
+
+/** The name has one character for each byte; see codeGit. */
+async function isMissing(path: string, file: string): Promise<boolean> {
+  const name = Buffer.from(file, 'latin1')
+  try {
+    await fs.lstat(Buffer.concat([Buffer.from(join(path, 'moodlecode', '/')), name]))
+    return false
+  } catch (error) {
+    // A file that the user may not look at does exist, and tar runs as root.
+    return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')
+  }
+}
+
+/**
+ * How the code differs from its commit: what to save, and what the user deleted. A path can be
+ * in both, for example a file that the user replaced with a folder: a restore first deletes
+ * and then extracts.
+ */
+export async function codeChanges(
+  path: string,
+  run: GitRunner
+): Promise<{ save: string[]; deleted: string[] }> {
+  const own = await ownFilesOnDisk(path, run)
+  const edited = await changedFiles(path, 'HEAD', 'd', run)
+  const deleted = new Set(await changedFiles(path, 'HEAD', 'D', run))
+  const flagged: string[] = []
+  for (const file of await flaggedFiles(path, run)) {
+    if (await isMissing(path, file)) deleted.add(file)
+    else flagged.push(file)
+  }
+  // A submodule that the user deleted is still listed.
+  const present: string[] = []
+  for (const file of await submodules(path, run)) {
+    if (!(await isMissing(path, file))) present.push(file)
+  }
+  return { save: [...new Set([...own, ...edited, ...flagged, ...present])], deleted: [...deleted] }
+}
+
+/** Keeps the commit of a snapshot in the repository when the user's branch moves away from it. */
+export const keepCommit = (path: string, commit: string, run: GitRunner): Promise<void> =>
+  run(path, ['update-ref', '--no-deref', 'refs/moodledocks/snapshot', commit])
+
+/**
+ * Makes the code exactly as in a commit. With a new index, files that the user told git to
+ * ignore can't stop it, and files that a cut-off checkout left behind count as not in git.
+ */
+export async function resetCode(
+  path: string,
+  commit: string,
+  newIndex: boolean,
+  run: GitRunner
+): Promise<void> {
+  if (!newIndex) return checkOut(path, commit, { run, force: true })
+  await run(path, ['read-tree', '--empty'])
+  try {
+    await checkOut(path, commit, { run, force: true })
+  } catch {
+    // The repository can be damaged. The list of files is enough to remove them later.
+    await run(path, ['read-tree', commit])
+  }
+}
+
+export async function hasCommit(
+  path: string,
+  commit: string,
+  run: GitRunner = runSiteGit
+): Promise<boolean> {
+  return run(path, ['cat-file', '-e', `${commit}^{commit}`]).then(
+    () => true,
+    () => false
+  )
 }
 
 /** The site's own folders that are Moodle add-ons. */

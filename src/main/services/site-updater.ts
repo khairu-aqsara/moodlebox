@@ -29,7 +29,7 @@ export interface UpdateRequest {
 
 /** What an update does to one site, so the order and the recovery can be tested without Docker. */
 export interface UpdateSteps {
-  checkFolders: () => Promise<void>
+  checkFolders: (missingIsFine?: boolean) => Promise<void>
   isGitSite: () => Promise<boolean>
   /** Stops commands that a closed app left behind */
   stopHelpers: () => Promise<void>
@@ -48,9 +48,23 @@ export interface UpdateSteps {
   prepareVersion: () => Promise<void>
   changeVersion: () => Promise<void>
   createSnapshot: (meta: SnapshotMeta) => Promise<void>
+  /**
+   * Runs the checks before a restore with the snapshot's compose file, because the current one
+   * can be the problem. It comes back when a check fails.
+   */
+  withSnapshotCompose: (checks: () => Promise<void>) => Promise<void>
+  /** Stops containers of services that are not in the snapshot's compose file */
+  stopOthers: () => Promise<void>
   restoreSettings: () => Promise<void>
   restoreSnapshot: () => Promise<void>
   snapshotCommit: () => Promise<string>
+  hasCommit: (commit: string) => Promise<boolean>
+  /** For a restore that the user asked for; leaves folders mounted over the code alone */
+  resetCode: (commit: string, newIndex: boolean) => Promise<void>
+  /** Removes the add-ons and other files that are not part of Moodle */
+  removeOwnCode: () => Promise<void>
+  /** Makes the code as it was in the snapshot, on top of the snapshot's commit */
+  restoreOwnCode: () => Promise<void>
   stop: () => Promise<void>
   startDatabase: () => Promise<void>
   startContainers: () => Promise<void>
@@ -63,16 +77,26 @@ const RESTORE_FAILED =
   'The update failed and the site could not be restored. Its snapshot is safe in the .snapshot ' +
   "folder inside the site's folder. Select Retry to try again."
 
-const messageOf = (error: unknown): string =>
+const SNAPSHOT_NOT_RESTORED =
+  'The site could not be restored. Its snapshot is safe in the .snapshot folder inside the ' +
+  "site's folder. Select Retry to try again."
+
+export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 // Exists from the first change to the site's code until the update or the restore is finished.
 export const updateFile = (path: string): string => join(path, '.moodledocks', 'update.json')
 
+export interface InterruptedUpdate {
+  from: string
+  to: string
+  moves?: string[]
+  /** Set when the user is restoring a snapshot: the commit that the site was on before */
+  restoring?: string
+}
+
 /** The update that was cut off on this site, for example because the app was closed. */
-export async function interruptedUpdate(
-  path: string
-): Promise<{ from: string; to: string; moves?: string[] } | undefined> {
+export async function interruptedUpdate(path: string): Promise<InterruptedUpdate | undefined> {
   let text: string
   try {
     text = await fs.readFile(updateFile(path), 'utf8')
@@ -85,6 +109,35 @@ export async function interruptedUpdate(
   } catch {
     // A file that was cut off while it was written still means that an update was running.
     return { from: 'the previous version', to: '' }
+  }
+}
+
+/** Written in one step, because a file that is cut off would mean that an update was running. */
+export async function writeUpdateFile(path: string, update: InterruptedUpdate): Promise<void> {
+  const file = updateFile(path)
+  await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+  try {
+    await fs.writeFile(`${file}.partial`, JSON.stringify(update))
+    await fs.rename(`${file}.partial`, file)
+  } catch (error) {
+    await fs.rm(`${file}.partial`, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+/** Fails for a site that may not have finished installing. */
+export async function assertInstalled(
+  path: string,
+  wasRunning: boolean,
+  next: string
+): Promise<void> {
+  try {
+    // Written at the end of every start
+    await fs.access(join(path, 'moodledata', CRON_READY_MARKER))
+  } catch {
+    throw new Error(
+      wasRunning ? `Stop this site and start it again, ${next}.` : `Start this site once, ${next}.`
+    )
   }
 }
 
@@ -103,18 +156,7 @@ export async function updateSite(
   let moves: string[] = []
   try {
     onStep('prepare', 'Preparing the update...')
-    // Written at the end of every start, so a site without it may not have finished installing.
-    const installed = await fs.access(join(path, 'moodledata', CRON_READY_MARKER)).then(
-      () => true,
-      () => false
-    )
-    if (!installed) {
-      throw new Error(
-        request.wasRunning
-          ? 'Stop this site and start it again, then update it.'
-          : 'Start this site once, then update it.'
-      )
-    }
+    await assertInstalled(path, request.wasRunning, 'then update it')
     await steps.checkFolders()
     await steps.clearGitLock()
     if (await steps.isGitSite()) {
@@ -181,8 +223,7 @@ export async function updateSite(
   }
 
   try {
-    await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
-    await fs.writeFile(updateFile(path), JSON.stringify({ from, to, moves }))
+    await writeUpdateFile(path, { from, to, moves })
     // Cron waits for this file, so it can't run in the middle of the upgrade.
     await fs.rm(join(path, 'moodledata', CRON_READY_MARKER), { force: true })
     onStep('code', `Updating the code to Moodle ${to}...`)
@@ -217,37 +258,53 @@ export async function updateSite(
   return { status: 'restored', installed: from }
 }
 
-/** Brings a site back to its snapshot after an update that failed or was cut off. */
+/**
+ * Brings a site back to its snapshot: after an update that failed or was cut off, or because
+ * the user asked for it.
+ */
 export async function restoreInterrupted(
   request: Pick<UpdateRequest, 'path' | 'onStep' | 'onLog'>,
   steps: UpdateSteps
 ): Promise<void> {
+  let restoring: string | undefined
   try {
     request.onStep('restore', 'Restoring the site...')
     request.onLog('⏪ Restoring the site from its snapshot...')
+    const update = await interruptedUpdate(request.path)
+    const moves = update?.moves
+    restoring = update?.restoring
     await steps.stop()
+    if (restoring) await steps.stopOthers()
     await steps.stopHelpers()
     // Git runs in the site's container, which needs these files.
     await steps.restoreSettings()
     await steps.clearGitLock()
     // A checkout that was cut off leaves new files that git doesn't know about. Finishing it
     // first lets git remove them. Files of the user can't be in the way: that was checked.
-    const { to, moves } = (await interruptedUpdate(request.path)) ?? {}
-    if (to) {
+    const newest = update?.to
+    if (newest) {
       try {
-        await steps.checkOut(tagFor(to), true)
+        await steps.checkOut(tagFor(newest), true)
       } catch (error) {
         request.onLog(`⚠️ ${messageOf(error)}`)
         await steps.clearGitLock()
       }
     }
-    await steps.checkOut(await steps.snapshotCommit(), true)
+    const commit = await steps.snapshotCommit()
+    if (restoring) {
+      await steps.resetCode(restoring, true)
+      await steps.removeOwnCode()
+      await steps.resetCode(commit, false)
+      await steps.restoreOwnCode()
+    } else {
+      await steps.checkOut(commit, true)
+    }
     if (moves?.length) await steps.moveAddOns(moves, false)
     await steps.restoreSnapshot()
     await fs.rm(updateFile(request.path), { force: true })
   } catch (error) {
     log.error(`Restore of ${request.path} failed:`, error)
     request.onLog(`❌ The restore failed: ${messageOf(error)}`)
-    throw new Error(RESTORE_FAILED)
+    throw new Error(restoring ? SNAPSHOT_NOT_RESTORED : RESTORE_FAILED)
   }
 }

@@ -272,6 +272,7 @@ npm run build:unpack # Unpacked directory (faster for testing)
 - **Open Folder**: Opens project directory in file explorer
 - **View Logs**: Shows the log of the last start or update
 - **Check for updates** (↑): Updates the site to the latest point release, or upgrades it to a newer Moodle version
+- **Snapshot** (camera): Saves a copy of the whole site, restores it or deletes it
 
 ### Updating a Site
 
@@ -343,12 +344,6 @@ You can update and upgrade these sites like any other site. Start the site once 
 - **The site was installed from a ZIP file**: The first update or upgrade also switches its code to git. You don't need git on your computer, and your files stay as they are.
 - **The site was created with MoodleDocks 1.2.6 or earlier**: An upgrade to a newer version also replaces its `docker-compose.yml` and adds a `config` folder with the settings for Apache, PHP and MySQL. The site keeps its ports, database password and data. Moodle may then show the notice "Router not configured". The router works; to remove the notice, add `$CFG->routerconfigured = true;` to the site's `config.php`, above the `require_once` line.
 
-#### The Snapshot
-
-The snapshot is in the `.snapshot` folder inside the project folder. MoodleDocks keeps one snapshot for each site and replaces it at the next update. The snapshot is there to undo a failed update, so keep your own backup of anything important.
-
-When the updated site works, you can delete the `.snapshot` folder to free up disk space. Keep it while the project card shows an error, because **Retry** needs it.
-
 #### If an Update Does Not Finish
 
 - **The update failed and the site was restored**: The site is back on its old release with all its data. Select **View Logs** to see the cause, which is often an add-on that does not support the new release.
@@ -380,6 +375,32 @@ When the updated site works, you can delete the `.snapshot` folder to free up di
 - **`docker-compose.yml` mounts a folder inside Moodle's code**: You added a volume, such as an add-on you are developing. MoodleDocks can't move it into `public`. Copy the folder into `moodlecode`, remove the volume from `docker-compose.yml`, then upgrade.
 - **The site uses its own PHP or MySQL image**: MoodleDocks can only upgrade sites to a newer version when they use the images it set up in `docker-compose.yml`.
 - **GitHub could not be reached**: Check your internet connection and try again.
+
+### Snapshots
+
+A snapshot is a copy of the whole site at one moment: the database, uploaded files, add-ons, `config.php`, the Docker settings and your changes to Moodle's own files. MoodleDocks saves one before every update or upgrade, and you can take one yourself at any time. This is useful for repeating a test on the same content, for example an upgrade from 4.5 to 5.1 and then, after a restore, from 4.5 to 5.3.
+
+Each site has one snapshot, in the `.snapshot` folder inside the project folder. A new snapshot replaces it, and so does an update or upgrade. Deleting the project also deletes its snapshot, so keep your own backup of anything important. The folder `node_modules` next to `config.php` is not in a snapshot, and a restore doesn't change it.
+
+#### Take a Snapshot
+
+1. Select **Snapshot** (camera) on the project card. The site can be running or stopped.
+2. Select **Take snapshot**. If the site has a snapshot already, confirm with **Replace snapshot**.
+3. Wait while the project card shows **Saving snapshot**. The site is unavailable during this time, and then goes back to running or stopped.
+
+#### Restore a Snapshot
+
+1. Select **Snapshot** (camera) on the project card. The dialog shows the Moodle version and the date of the snapshot.
+2. Select **Restore**, then **Restore site**. Everything that was added or changed since the snapshot will be lost.
+3. Wait until the status shows **Running**. If the restore is interrupted, select **Retry** to finish it.
+
+The snapshot is kept, so you can restore it again. You can also restore a site that shows an error, for example after an add-on broke it. A folder or file of your own that you mounted inside Moodle's code in `docker-compose.yml` is not in the snapshot, and a restore doesn't change it.
+
+A snapshot saved before MoodleDocks had this feature has no add-ons in it. It can only undo a failed update, so take a new one.
+
+#### Delete a Snapshot
+
+To free up disk space, select **Snapshot** (camera), **Delete**, then **Delete snapshot**. The site itself doesn't change. While a site needs its snapshot to recover from an interrupted update or restore, you can't delete it.
 
 ### Project States
 

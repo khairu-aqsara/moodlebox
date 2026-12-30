@@ -7,6 +7,7 @@ import {
   interruptedUpdate,
   restoreInterrupted,
   updateSite,
+  writeUpdateFile,
   type UpdateSteps,
   type UpdateRequest
 } from './site-updater'
@@ -58,6 +59,12 @@ describe('updateSite', () => {
       changeVersion: record('changeVersion'),
       startDatabase: record('startDatabase'),
       stopHelpers: record('stopHelpers'),
+      hasCommit: record('hasCommit', true),
+      resetCode: record('resetCode'),
+      withSnapshotCompose: (checks) => checks(),
+      stopOthers: record('stopOthers'),
+      removeOwnCode: record('removeOwnCode'),
+      restoreOwnCode: record('restoreOwnCode'),
       restoreSettings: record('restoreSettings'),
       leftoverFiles: record('leftoverFiles', [] as string[]),
       checkFolders: record('checkFolders'),
@@ -237,6 +244,45 @@ describe('updateSite', () => {
       }
     )
 
+    it('replaces the add-ons when it finishes a restore that the user asked for', async () => {
+      await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+      const file = join(path, '.moodledocks', 'update.json')
+      await fs.writeFile(file, '{"from":"4.5.17","to":"","restoring":"newcommit"}')
+      await restoreInterrupted(request, steps)
+      expect(calls).toEqual([
+        'stop',
+        'stopOthers',
+        'stopHelpers',
+        'restoreSettings',
+        'clearGitLock',
+        'snapshotCommit',
+        'resetCode newcommit true',
+        'removeOwnCode',
+        'resetCode oldcommit false',
+        'restoreOwnCode',
+        'restoreSnapshot'
+      ])
+      expect(await interruptedUpdate(path)).toBeUndefined()
+    })
+
+    it('says that a restore failed, and keeps it on record for Retry', async () => {
+      await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+      const file = join(path, '.moodledocks', 'update.json')
+      await fs.writeFile(file, '{"from":"4.5.17","to":"","restoring":"newcommit"}')
+      failAt('restoreOwnCode')
+      await expect(restoreInterrupted(request, steps)).rejects.toThrow(
+        'The site could not be restored. Its snapshot is safe'
+      )
+      expect(await interruptedUpdate(path)).toMatchObject({ restoring: 'newcommit' })
+    })
+
+    it('never replaces the add-ons after an update that failed', async () => {
+      failAt('upgrade')
+      await updateSite(request, steps)
+      expect(calls).not.toContain('removeOwnCode')
+      expect(calls).not.toContain('restoreOwnCode')
+    })
+
     it('moves the add-ons back after the app was closed in the middle', async () => {
       await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
       const file = join(path, '.moodledocks', 'update.json')
@@ -268,6 +314,13 @@ describe('updateSite', () => {
       message: 'Stop this site and start it again, then update it.'
     })
     expect(calls).toEqual([])
+  })
+
+  it('leaves no update file behind when it cannot be written', async () => {
+    // A folder in its place makes the rename fail, as a full disk makes the write fail.
+    await fs.mkdir(join(path, '.moodledocks', 'update.json', 'x'), { recursive: true })
+    await expect(writeUpdateFile(path, { from: '5.3.1', to: '5.3.2' })).rejects.toThrow()
+    expect(await fs.readdir(join(path, '.moodledocks'))).toEqual(['update.json'])
   })
 
   it('takes an update file it cannot read for a problem, and not for a cut-off update', async () => {

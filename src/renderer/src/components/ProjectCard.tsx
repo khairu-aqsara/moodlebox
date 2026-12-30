@@ -2,6 +2,7 @@ import { memo, useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { Project } from '../types'
 import {
   AlertTriangle,
+  Camera,
   CircleArrowUp,
   Play,
   Square,
@@ -14,6 +15,9 @@ import {
   Info
 } from 'lucide-react'
 import { useProjectStore } from '../store/project-store'
+import { errorText } from '../lib/error-text'
+import { formatDate } from '../lib/format'
+import { SnapshotDialog } from './SnapshotDialog'
 import { UpdateDialog } from './UpdateDialog'
 import { Button } from './ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from './ui/tooltip'
@@ -72,13 +76,6 @@ const CHIP_TONE: Record<StatusTone, string> = {
   fault: 'bg-danger-soft text-danger'
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-// Dates read "12 Nov 2026" whatever the system locale, so day and month can't be swapped.
-function formatDate(year: number, monthIndex: number, day: number): string {
-  return `${day} ${MONTHS[monthIndex]} ${year}`
-}
-
 function formatBuildDate(buildDate: string): string {
   const [year, month, day] = buildDate.split('-').map(Number)
   return formatDate(year, month - 1, day)
@@ -88,6 +85,7 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [logsDialogOpen, setLogsDialogOpen] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false)
   const updateSite = useProjectStore((state) => state.updateSite)
   const clearUpdateResult = useProjectStore((state) => state.clearUpdateResult)
   const nameRef = useRef<HTMLHeadingElement>(null)
@@ -136,31 +134,40 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
     try {
       await run()
     } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-      setActionError(`Could not ${action} the project: ${errorMessage}`)
+      setActionError(`Could not ${action}: ${errorText(error)}`)
     }
   }, [])
 
   const handleStart = useCallback((): void => {
-    runAction('start', () => startProject(project.id))
+    runAction('start the project', () => startProject(project.id))
   }, [runAction, startProject, project.id])
 
   const handleStop = useCallback(async (): Promise<void> => {
-    await runAction('stop', () => stopProject(project.id))
+    await runAction('stop the project', () => stopProject(project.id))
   }, [runAction, stopProject, project.id])
 
   const handleDeleteConfirm = useCallback((): void => {
     setDeleteDialogOpen(false)
-    runAction('delete', () => deleteProject(project.id))
+    runAction('delete the project', () => deleteProject(project.id))
   }, [runAction, deleteProject, project.id])
 
   const handleUpdate = useCallback(
     (version?: string): void => {
       setUpdateDialogOpen(false)
-      runAction('update', () => updateSite(project.id, version))
+      runAction('update the project', () => updateSite(project.id, version))
     },
     [runAction, updateSite, project.id]
   )
+
+  const handleTakeSnapshot = useCallback((): void => {
+    setSnapshotDialogOpen(false)
+    runAction('take a snapshot', () => window.api.projects.takeSnapshot(project.id))
+  }, [runAction, project.id])
+
+  const handleRestoreSnapshot = useCallback((): void => {
+    setSnapshotDialogOpen(false)
+    runAction('restore the snapshot', () => window.api.projects.restoreSnapshot(project.id))
+  }, [runAction, project.id])
 
   const handleOpenFolder = useCallback((): void => {
     openFolder(project.id)
@@ -478,6 +485,21 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
+                    onClick={() => setSnapshotDialogOpen(true)}
+                    size="icon"
+                    variant="outline"
+                    aria-label="Snapshot"
+                    disabled={!['ready', 'stopped', 'error'].includes(project.status)}
+                  >
+                    <Camera aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Snapshot</TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
                     onClick={() => setDeleteDialogOpen(true)}
                     size="icon"
                     variant="outline"
@@ -505,6 +527,16 @@ const ProjectCardComponent = ({ project }: ProjectCardProps): React.JSX.Element 
             setUpdateDialogOpen(false)
             if (project.updateResult) void clearUpdateResult(project.id)
           }}
+        />
+      )}
+
+      {snapshotDialogOpen && (
+        <SnapshotDialog
+          project={project}
+          hasCode={!!installedRelease}
+          onTake={handleTakeSnapshot}
+          onRestore={handleRestoreSnapshot}
+          onClose={() => setSnapshotDialogOpen(false)}
         />
       )}
 

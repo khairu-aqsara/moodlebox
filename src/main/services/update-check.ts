@@ -5,13 +5,15 @@ import { readInstalledRelease } from './installed-release'
 import { resolveLatestTags, runGitInContainer, runSiteGit } from './git-service'
 import { addOnFolders, isGitSite } from './git-update'
 import { isOldSite } from './old-site'
-import { runProjectShell, snapshotSize } from './snapshot'
+import { readSnapshot, runProjectShell, snapshotSize } from './snapshot'
 
 /** What the user should know before starting the update. */
 interface SiteDetails {
   /** Unknown when a large site takes too long to measure */
   snapshotBytes?: number
   switchesToGit: boolean
+  /** When the snapshot that the update replaces was saved */
+  replaces?: string
   /** For an upgrade: the site's add-on folders, unless they could not be listed */
   addOns?: string[]
 }
@@ -109,13 +111,14 @@ const readSiteDetails: SiteReader = async (projectPath, signal, withAddOns) => {
     ),
     isGitSite(projectPath, (path, args, onOutput) => runSiteGit(path, args, onOutput, signal))
   ])
-  if (!isGit || !withAddOns) return { snapshotBytes, switchesToGit: !isGit }
+  const replaces = (await readSnapshot(projectPath))?.createdAt
+  if (!isGit || !withAddOns) return { snapshotBytes, switchesToGit: !isGit, replaces }
   const addOns = await optional(projectPath, DETAILS_TIMEOUT_MS, (limit) =>
     addOnFolders(projectPath, (path, args, onOutput) =>
       runSiteGit(path, args, onOutput, AbortSignal.any([signal, limit]))
     )
   )
-  return { snapshotBytes, switchesToGit: false, addOns }
+  return { snapshotBytes, switchesToGit: false, replaces, addOns }
 }
 
 // git starts every HTTPS failure with "unable to access", also certificate and server errors,

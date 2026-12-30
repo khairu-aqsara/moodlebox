@@ -50,6 +50,13 @@ export interface Project {
   statusDetail?: string
 }
 
+export interface SnapshotInfo {
+  snapshot?: { release: string; createdAt: string; bytes?: number; complete: boolean }
+  needed: boolean
+  newBytes?: number
+  enoughSpace: boolean
+}
+
 export type UpdateCheck =
   | {
       status: 'available'
@@ -58,6 +65,7 @@ export type UpdateCheck =
       branch: string
       snapshotBytes?: number
       switchesToGit: boolean
+      replaces?: string
     }
   | {
       status: 'current'
@@ -68,6 +76,7 @@ export type UpdateCheck =
         versions: { version: string; release: string; lts: boolean }[]
         snapshotBytes?: number
         switchesToGit: boolean
+        replaces?: string
         addOns?: string[]
         updatesDocker?: boolean
       }

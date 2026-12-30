@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
+import { formatDateTime, formatSize } from '../lib/format'
 import type { Project, UpdateResult } from '../types'
 import { Button } from './ui/button'
 import {
@@ -22,11 +23,6 @@ interface UpdateDialogProps {
 }
 
 const LISTED_FILES = 10
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`
-  return `${Math.max(1, Math.round(bytes / 1e6))} MB`
-}
 
 const snapshotText = (action: 'update' | 'upgrade', bytes?: number): string =>
   `The site will be unavailable during the ${action}. MoodleDocks saves a snapshot first ` +
@@ -110,6 +106,7 @@ export function UpdateDialog({
     upgrades?.versions.find(({ version }) => version === chosen) ?? upgrades?.versions[0]
   const switchesToGit =
     upgrades?.switchesToGit || (result?.status === 'available' && result.switchesToGit)
+  const replaces = result?.status === 'available' ? result.replaces : upgrades?.replaces
   const branch = /^\d+\.\d+/.exec(installedRelease ?? project.moodleVersion)?.[0] ?? ''
 
   useEffect(() => {
@@ -200,6 +197,11 @@ export function UpdateDialog({
                 </>
               )}
             </>
+          )}
+          {replaces && (
+            <p className="text-sm text-ink">
+              The new snapshot replaces the one from {formatDateTime(replaces)}.
+            </p>
           )}
           {upgrades?.updatesDocker && (
             <p className="text-sm text-ink">
