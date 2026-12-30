@@ -570,8 +570,9 @@ export class ProjectService {
     }
 
     // Normalize path separators for cross-platform compatibility
-    // Convert any path separators to the platform-specific separator
-    let normalizedPath = project.path.split(/[/\\]/).filter(Boolean).join(sep)
+    // Convert any path separators to the platform-specific separator. The leading ones stay,
+    // because they make the path absolute; resolve() below removes any duplicates.
+    let normalizedPath = project.path.split(/[/\\]/).join(sep)
 
     // Auto-fix paths that look absolute but are missing the leading slash/drive letter
     const isUnixLike = sep === '/'
