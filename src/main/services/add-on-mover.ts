@@ -21,7 +21,7 @@ xargs -0 sh -c '${MOVE}' sh "$1" "$2"
 if [ "$1" = ./public ] && [ -d public ]; then find public -depth -type d -empty -delete; fi
 `
 
-export const moveInput = (files: string[]): string => files.map((file) => `${file}\0`).join('')
+export const nameList = (files: string[]): string => files.map((file) => `${file}\0`).join('')
 
 /** The site's own container moves the files, so a link in the site can't lead outside it. */
 export function moveAddOns(path: string, files: string[], toPublic: boolean): Promise<void> {
@@ -35,7 +35,7 @@ export function moveAddOns(path: string, files: string[], toPublic: boolean): Pr
       env: process.env
     })
     proc.stdin.on('error', () => {}) // docker has stopped; its exit code tells why
-    proc.stdin.end(moveInput(files))
+    proc.stdin.end(nameList(files))
     let errors = ''
     proc.stderr.on('data', (data: Buffer) => (errors = (errors + data.toString()).slice(-2000)))
     proc.on('error', reject)

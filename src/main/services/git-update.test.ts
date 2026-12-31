@@ -18,6 +18,11 @@ import {
   editedFiles,
   ensureTag,
   extraFiles,
+  codeChanges,
+  keepCommit,
+  ownCode,
+  resetCode,
+  hasCommit,
   isGitSite,
   switchToGit,
   tagFor
@@ -377,5 +382,169 @@ describe('with real git', () => {
     await checkOut(path, 'v5.3.2', { run })
     await checkOut(path, 'v5.3.1', { run, force: true })
     expect(await fs.readFile(code('addon.php'), 'utf8')).toBe('addon')
+  })
+})
+
+describe('what a snapshot keeps of the code', () => {
+  let path: string
+  const git = (...args: string[]): string =>
+    execFileSync('git', ['-C', join(path, 'moodlecode'), ...args], { encoding: 'utf8' })
+  const run: GitRunner = async (_path, args, onOutput) => {
+    const output = git(...args)
+    onOutput?.(output, 'stdout')
+  }
+  const write = async (file: string, text = 'x'): Promise<void> => {
+    await fs.mkdir(join(path, 'moodlecode', file, '..'), { recursive: true })
+    await fs.writeFile(join(path, 'moodlecode', file), text)
+  }
+
+  beforeEach(async () => {
+    path = await fs.mkdtemp(join(tmpdir(), 'moodledocks-files-to-save-'))
+    await write('.gitignore', '/config.php\n/vendor/\nnode_modules/\n')
+    for (const file of ['lib/a.php', 'lib/b.php', 'lib/c.php', 'local/readme.txt']) {
+      await write(file)
+    }
+    git('init', '--quiet')
+    git('add', '.')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'core')
+  })
+  afterEach(() => fs.rm(path, { recursive: true, force: true }))
+
+  it("lists the user's files, edits and deleted files, and not what git can bring back", async () => {
+    await write('local/mine/version.php')
+    await write('local/mine/node_modules/x.js')
+    await write('.htaccess')
+    await write('lib/a.php', 'edited')
+    await fs.rm(join(path, 'moodlecode', 'lib/b.php'))
+    await write('config.php')
+    await write('vendor/autoload.php')
+    await write('node_modules/tool.js')
+    await write('local/staged/version.php')
+    git('add', 'local/staged')
+    const { save, deleted } = await codeChanges(path, run)
+    expect(save.sort()).toEqual([
+      '.htaccess',
+      'config.php',
+      'lib/a.php',
+      'local/mine',
+      'local/staged/version.php'
+    ])
+    expect(deleted).toEqual(['lib/b.php'])
+  })
+
+  it('finds an add-on that the user listed in .gitignore', async () => {
+    await write('local/mine/version.php')
+    await write('.gitignore', '/config.php\n/local/mine/\n')
+    expect((await codeChanges(path, run)).save.sort()).toEqual(['.gitignore', 'local/mine'])
+    // A restore first puts the original .gitignore back, and must then find the same add-on.
+    git('checkout', '--force', '--quiet', 'HEAD')
+    expect(await ownCode(path, run)).toEqual(['local/mine'])
+  })
+
+  it('finds add-ons with a repository of their own, also as a submodule', async () => {
+    for (const addOn of ['local/clone', 'local/sub', 'local/gone']) {
+      await write(`${addOn}/version.php`)
+      git('init', '--quiet', addOn)
+      git('-C', addOn, 'add', '.')
+      git('-C', addOn, '-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'x')
+    }
+    git('add', 'local/sub', 'local/gone')
+    git('-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'submodules')
+    await fs.rm(join(path, 'moodlecode', 'local/gone'), { recursive: true })
+    const { save, deleted } = await codeChanges(path, run)
+    expect(save.sort()).toEqual(['local/clone', 'local/sub'])
+    expect(deleted).toEqual(['local/gone'])
+  })
+
+  it('leaves out an add-on with its own repository that is gone from the disk', async () => {
+    await write('local/sub/version.php')
+    git('init', '--quiet', 'local/sub')
+    git('-C', 'local/sub', 'add', '.')
+    git('-C', 'local/sub', '-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'x')
+    git('add', 'local/sub')
+    await fs.rm(join(path, 'moodlecode', 'local/sub'), { recursive: true })
+    expect((await codeChanges(path, run)).save).toEqual([])
+  })
+
+  it.runIf(process.getuid?.() !== 0)('saves a hidden change that it may not look at', async () => {
+    git('update-index', '--skip-worktree', 'lib/b.php')
+    await fs.chmod(join(path, 'moodlecode', 'lib'), 0o600)
+    const fake: GitRunner = async (_path, args, onOutput) =>
+      onOutput?.(args[1] === '-v' ? 'S lib/b.php\0' : '', 'stdout')
+    const changes = await codeChanges(path, fake)
+    await fs.chmod(join(path, 'moodlecode', 'lib'), 0o700)
+    expect(changes).toEqual({ save: ['lib/b.php'], deleted: [] })
+  })
+
+  it('can leave a commit that git cannot check out', async () => {
+    const first = git('rev-parse', 'HEAD').trim()
+    await write('lib/new.php', 'lost')
+    git('add', '.')
+    git('-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'second')
+    const second = git('rev-parse', 'HEAD').trim()
+    const blob = git('rev-parse', 'HEAD:lib/new.php').trim()
+    await fs.rm(join(path, 'moodlecode', '.git', 'objects', blob.slice(0, 2), blob.slice(2)), {
+      force: true
+    })
+    await write('lib/new.php', 'edited')
+    await resetCode(path, second, true, run)
+    await resetCode(path, first, false, run)
+    expect(await fs.readdir(join(path, 'moodlecode', 'lib'))).toEqual(['a.php', 'b.php', 'c.php'])
+  })
+
+  it('keeps config.php when it was only taken out of git', async () => {
+    await write('config.php', 'settings')
+    git('add', '--force', 'config.php')
+    git('-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'config')
+    git('rm', '--cached', '--quiet', 'config.php')
+    expect((await codeChanges(path, run)).save).toContain('config.php')
+  })
+
+  it('finds changes that the user told git to ignore', async () => {
+    git('update-index', '--assume-unchanged', 'lib/a.php')
+    git('update-index', '--skip-worktree', 'lib/b.php', 'lib/c.php')
+    await write('lib/a.php', 'edited')
+    await write('lib/b.php', 'edited')
+    await fs.rm(join(path, 'moodlecode', 'lib/c.php'))
+    const { save, deleted } = await codeChanges(path, run)
+    expect(save.sort()).toEqual(['lib/a.php', 'lib/b.php'])
+    expect(deleted).toEqual(['lib/c.php'])
+  })
+
+  it('resets the code even with ignored changes and files of a cut-off checkout', async () => {
+    const first = git('rev-parse', 'HEAD').trim()
+    await write('lib/new.php')
+    await write('lib/a.php', 'second')
+    git('add', '.')
+    git('-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'second')
+    const second = git('rev-parse', 'HEAD').trim()
+    git('update-index', '--skip-worktree', 'lib/a.php')
+    await write('lib/a.php', 'hidden edit')
+    await write('lib/cut-off.php')
+    await resetCode(path, second, true, run)
+    expect(await fs.readFile(join(path, 'moodlecode', 'lib/a.php'), 'utf8')).toBe('second')
+    expect(await ownCode(path, run)).toEqual(['lib/cut-off.php'])
+    await resetCode(path, first, false, run)
+    expect(await fs.readdir(join(path, 'moodlecode', 'lib'))).toEqual([
+      'a.php',
+      'b.php',
+      'c.php',
+      'cut-off.php'
+    ])
+  })
+
+  it('keeps the commit of a snapshot when the branch moves away from it', async () => {
+    const commit = git('rev-parse', 'HEAD').trim()
+    await keepCommit(path, commit, run)
+    expect(git('for-each-ref', '--format=%(objectname)', 'refs/moodledocks/').trim()).toBe(commit)
+  })
+
+  it('lists nothing for clean code', async () => {
+    expect(await codeChanges(path, run)).toEqual({ save: [], deleted: [] })
+  })
+
+  it('knows whether the code of a snapshot is still there', async () => {
+    expect(await hasCommit(path, git('rev-parse', 'HEAD').trim(), run)).toBe(true)
+    expect(await hasCommit(path, 'a'.repeat(40), run)).toBe(false)
   })
 })

@@ -3,14 +3,14 @@ import { promises as fs } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MOVE_SCRIPT, moveInput } from './add-on-mover'
+import { MOVE_SCRIPT, nameList } from './add-on-mover'
 
 describe.skipIf(process.platform === 'win32')('MOVE_SCRIPT', () => {
   let path: string
   const move = (from: string, to: string, ...files: string[]): void =>
     void execFileSync('sh', ['-c', MOVE_SCRIPT, 'sh', from, to], {
       cwd: path,
-      input: moveInput(files)
+      input: nameList(files)
     })
   const exists = (file: string): Promise<boolean> =>
     fs.lstat(join(path, file)).then(

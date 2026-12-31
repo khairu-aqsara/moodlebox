@@ -6,7 +6,9 @@ import type { Project } from '../types'
 import { ProjectService } from './project-service'
 import { checkForUpdate } from './update-check'
 import { stopHelpers } from './site-helpers'
+import { prepareRestore, SiteDownError, takeSnapshot } from './site-snapshot'
 import { restoreInterrupted, updateSite } from './site-updater'
+import { deleteSnapshot } from './snapshot'
 
 let stored: Project[] = []
 const status = (): Project['status'] => stored[0].status
@@ -39,12 +41,25 @@ vi.mock('./lifecycle-manager', () => ({
     stopProject = vi.fn()
   }
 }))
-vi.mock('./site-helpers', () => ({ stopHelpers: vi.fn() }))
+vi.mock('./site-helpers', () => ({ stopHelpers: vi.fn(async () => {}) }))
 vi.mock('./update-check', () => ({ checkForUpdate: vi.fn() }))
 vi.mock('./site-updater', async (original) => ({
   ...(await original<typeof import('./site-updater')>()),
   updateSite: vi.fn(),
   restoreInterrupted: vi.fn()
+}))
+vi.mock('./site-snapshot', async (original) => ({
+  ...(await original<typeof import('./site-snapshot')>()),
+  takeSnapshot: vi.fn(),
+  prepareRestore: vi.fn()
+}))
+vi.mock('./snapshot', async (original) => ({
+  ...(await original<typeof import('./snapshot')>()),
+  deleteSnapshot: vi.fn()
+}))
+const startContainers = vi.fn()
+vi.mock('./update-steps', () => ({
+  createUpdateSteps: () => ({ startContainers, finishStart: vi.fn() })
 }))
 
 const available = {
@@ -259,6 +274,148 @@ describe('ProjectService updates', () => {
     const update = service.updateSite('p1')
     await expect(service.deleteProject('p1')).rejects.toThrow('still running')
     expect(await update).toEqual({ status: 'updated' })
+  })
+
+  describe('snapshots', () => {
+    const write = async (file: string, text: string): Promise<void> => {
+      await fs.mkdir(join(path, file, '..'), { recursive: true })
+      await fs.writeFile(join(path, file), text)
+    }
+    const installed = (release: string): Promise<void> =>
+      write('moodlecode/version.php', `<?php\n$release  = '${release} (Build: 20261207)';\n`)
+    beforeEach(async () => {
+      await installed('5.3.2')
+      await write(
+        '.snapshot/snapshot.json',
+        '{"release":"4.5.17","commit":"old","createdAt":"2026-12-30T01:00:00.000Z"}'
+      )
+      await write('.snapshot/code.tar', '')
+    })
+
+    it.each(['ready', 'stopped'] as const)('leaves a %s site as it was', async (s) => {
+      stored[0].status = s
+      vi.mocked(takeSnapshot).mockImplementationOnce(async (request) => {
+        request.onStep('snapshot', 'Saving a snapshot...')
+        expect(stored[0]).toMatchObject({ status: 'updating', progress: { phase: 'snapshot' } })
+      })
+      await service.takeSnapshot('p1')
+      expect(vi.mocked(takeSnapshot).mock.calls[0][0]).toMatchObject({
+        path,
+        release: '5.3.2',
+        wasRunning: s === 'ready'
+      })
+      expect(status()).toBe(s)
+      expect(stored[0].progress).toBeUndefined()
+    })
+
+    it('gives the site its status back when no snapshot could be saved', async () => {
+      vi.mocked(takeSnapshot).mockImplementationOnce(async (request) => {
+        request.onStep('snapshot', 'Saving a snapshot...')
+        throw new Error('disk full')
+      })
+      await expect(service.takeSnapshot('p1')).rejects.toThrow('disk full')
+      expect(status()).toBe('ready')
+    })
+
+    it('shows the error on the card when the site stayed down', async () => {
+      vi.mocked(takeSnapshot).mockRejectedValueOnce(new SiteDownError('port in use'))
+      await service.takeSnapshot('p1')
+      expect(stored[0]).toMatchObject({ status: 'error', errorMessage: 'port in use' })
+    })
+
+    it('takes no snapshot of a site with an error', async () => {
+      stored[0].status = 'error'
+      await expect(service.takeSnapshot('p1')).rejects.toThrow('current status')
+      expect(takeSnapshot).not.toHaveBeenCalled()
+    })
+
+    it.each(['takeSnapshot', 'restoreSnapshot', 'deleteSnapshot'] as const)(
+      'refuses %s while the site needs its snapshot, or is busy',
+      async (action) => {
+        await interrupt()
+        await expect(service[action]('p1')).rejects.toThrow(INTERRUPTED)
+        await fs.rm(join(path, '.moodledocks'), { recursive: true })
+        const update = service.updateSite('p1')
+        await expect(service[action]('p1')).rejects.toThrow('still running')
+        await update
+        for (const step of [takeSnapshot, prepareRestore, restoreInterrupted, deleteSnapshot]) {
+          expect(step).not.toHaveBeenCalled()
+        }
+      }
+    )
+
+    it('restores the site, starts it and remembers its older version', async () => {
+      stored[0].status = 'error'
+      stored[0].errorMessage = 'broken add-on'
+      vi.mocked(restoreInterrupted).mockImplementationOnce(() => installed('4.5.17'))
+      await service.restoreSnapshot('p1')
+      expect(startContainers).toHaveBeenCalledOnce()
+      expect(stored[0]).toMatchObject({ status: 'ready', moodleVersion: '4.5' })
+      expect(stored[0].errorMessage).toBeUndefined()
+    })
+
+    it('keeps the error of the site when a check stops the restore', async () => {
+      stored[0].status = 'error'
+      stored[0].errorMessage = 'broken add-on'
+      vi.mocked(prepareRestore).mockImplementationOnce(async (request) => {
+        request.onStep('restore', 'Preparing...')
+        throw new Error('no longer there')
+      })
+      await expect(service.restoreSnapshot('p1')).rejects.toThrow('no longer there')
+      expect(stored[0]).toMatchObject({ status: 'error', errorMessage: 'broken add-on' })
+      expect(restoreInterrupted).not.toHaveBeenCalled()
+    })
+
+    it('shows a restore that failed on the card, where Retry finishes it', async () => {
+      vi.mocked(restoreInterrupted).mockRejectedValueOnce(new Error('could not be restored'))
+      await service.restoreSnapshot('p1')
+      expect(stored[0]).toMatchObject({ status: 'error', errorMessage: 'could not be restored' })
+      expect(startContainers).not.toHaveBeenCalled()
+    })
+
+    it("does not restore a snapshot without the site's add-ons", async () => {
+      await fs.rm(join(path, '.snapshot', 'code.tar'))
+      await expect(service.restoreSnapshot('p1')).rejects.toThrow('no copy of')
+      expect(prepareRestore).not.toHaveBeenCalled()
+    })
+
+    it('starts the version of the snapshot when Retry finishes a restore', async () => {
+      await write('.moodledocks/update.json', '{"from":"4.5.17","to":"","restoring":"new"}')
+      await service.syncProjectStates(true)
+      expect(stored[0].errorMessage).toBe(
+        'The restore was interrupted. Select Retry to restore the site to 4.5.17.'
+      )
+      vi.mocked(restoreInterrupted).mockImplementationOnce(() => installed('4.5.17'))
+      await service.startProject('p1')
+      expect(lifecycleStart.mock.calls[0][1]).toMatchObject({ version: '4.5' })
+      expect(stored[0].moodleVersion).toBe('4.5')
+    })
+
+    it('stops copies that a closed app left behind before it starts a site', async () => {
+      stored[0].status = 'stopped'
+      lifecycleStart.mockImplementationOnce(async () => {
+        expect(stopHelpers).toHaveBeenCalledWith(path)
+      })
+      await service.startProject('p1')
+      expect(lifecycleStart).toHaveBeenCalledOnce()
+    })
+
+    it.each(['startProject', 'updateSite', 'takeSnapshot'] as const)(
+      'gives the site its own compose file back before %s, after a restore that never began',
+      async (action) => {
+        if (action === 'startProject') stored[0].status = 'stopped'
+        await write('docker-compose.yml', 'old')
+        await write('docker-compose.yml.before-restore', 'mine')
+        await service[action]('p1')
+        expect(await fs.readFile(join(path, 'docker-compose.yml'), 'utf8')).toBe('mine')
+      }
+    )
+
+    it('deletes the snapshot of a site that keeps running', async () => {
+      await service.deleteSnapshot('p1')
+      expect(deleteSnapshot).toHaveBeenCalledWith(path)
+      expect(status()).toBe('ready')
+    })
   })
 
   describe('to a newer version', () => {

@@ -62,6 +62,16 @@ describe('UpdateDialog', () => {
     expect(checkForUpdate).toHaveBeenCalledWith('p1')
   })
 
+  it('says that the update replaces the snapshot the site has', async () => {
+    const replaces = new Date(2026, 11, 30, 9, 5).toISOString()
+    checkForUpdate.mockResolvedValue({ ...available, replaces })
+    open()
+    expect(await screen.findByText(/replaces the one from/)).toHaveProperty(
+      'textContent',
+      'The new snapshot replaces the one from 30 Dec 2026, 09:05.'
+    )
+  })
+
   it.each<[string, UpdateCheck, string]>([
     [
       'an available update',

@@ -1,19 +1,23 @@
+import log from 'electron-log'
 import { MoodleVersion, Project, ProgressInfo } from '../types'
 import { moveAddOns } from './add-on-mover'
+import { codeGit, extractCode, moodleImage, removeCode, saveCode } from './code-archive'
 import { DockerService } from './docker-service'
 import { runSiteGit, type GitRunner } from './git-service'
 import * as git from './git-update'
 import { LifecycleManager } from './lifecycle-manager'
 import { MoodleInstaller, UPDATE_IDLE_TIMEOUT_MS } from './moodle-installer'
-import { stopHelpers } from './site-helpers'
+import { removeOthers, stopHelpers } from './site-helpers'
 import type { UpdateSteps } from './site-updater'
 import { changeVersion, prepareVersion } from './site-version'
 import {
   checkFolders,
+  codeArchive,
   createSnapshot,
   readSnapshot,
   restoreSettings,
-  restoreSnapshot
+  restoreSnapshot,
+  withSnapshotCompose
 } from './snapshot'
 
 // Only a download prints progress. The other commands can read all of Moodle's files silently,
@@ -70,11 +74,14 @@ export function createUpdateSteps(
     step?: ProgressInfo
   ): void => step && onProgress(step)
 
+  let image: Promise<string> | undefined
+  const codeImage = (): Promise<string> => (image ??= moodleImage(path))
+
   // Git's own output names the files behind a failed checkout.
   const runWithLog: GitRunner = (cwd, args) => run(cwd, args, onLog)
 
   return {
-    checkFolders: () => checkFolders(path),
+    checkFolders: (missingIsFine) => checkFolders(path, missingIsFine),
     isGitSite: () => git.isGitSite(path, run),
     stopHelpers: () => stopHelpers(path),
     clearGitLock: async () => {
@@ -94,7 +101,33 @@ export function createUpdateSteps(
     moveAddOns: (files, toPublic) => moveAddOns(path, files, toPublic),
     prepareVersion: async () => version && prepareVersion(path, version, onLog),
     changeVersion: async () => version && changeVersion(path, version),
-    createSnapshot: (meta) => createSnapshot(path, meta),
+    createSnapshot: async (meta) => {
+      const image = await codeImage()
+      const runCodeGit = withIdleLimit(codeGit(image))
+      const { save, deleted } = await git.codeChanges(path, runCodeGit)
+      await createSnapshot(path, { ...meta, deleted }, undefined, (archive) =>
+        saveCode(path, image, save, archive)
+      )
+      // Only now, because the previous snapshot needs its own commit until it is replaced.
+      await git.keepCommit(path, meta.commit, runCodeGit).catch((error) => {
+        // The snapshot itself is complete, and git keeps the commit for a while anyway.
+        log.warn(`Could not mark the commit of the snapshot of ${path}:`, error)
+      })
+    },
+    hasCommit: (commit) => git.hasCommit(path, commit, run),
+    resetCode: async (commit, newIndex) =>
+      git.resetCode(path, commit, newIndex, withIdleLimit(codeGit(await codeImage()))),
+    removeOwnCode: async () => {
+      const image = await codeImage()
+      await removeCode(path, image, await git.ownCode(path, withIdleLimit(codeGit(image))))
+    },
+    restoreOwnCode: async () => {
+      const image = await codeImage()
+      await removeCode(path, image, (await readSnapshot(path))?.deleted ?? [])
+      await extractCode(path, image, codeArchive(path))
+    },
+    withSnapshotCompose: (checks) => withSnapshotCompose(path, checks),
+    stopOthers: () => removeOthers(path),
     restoreSettings: () => restoreSettings(path),
     restoreSnapshot: () => restoreSnapshot(path),
     snapshotCommit: async () => {
