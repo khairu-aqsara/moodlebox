@@ -1,0 +1,84 @@
+services:
+  moodle:
+    image: moodlehq/moodle-php-apache:8.1
+    
+    ports:
+      - "8090:80"
+    volumes:
+      - ./moodlecode:/var/www/html
+      - ./moodledata:/var/www/moodledata
+    environment:
+      - MOODLE_DBTYPE=mysqli
+      - MOODLE_DBHOST=db
+      - MOODLE_DBNAME=moodle
+      - MOODLE_DBUSER=moodle
+      - MOODLE_DBPASSWORD=moodle_dev_aB3dE5fG7hJ9kL1m
+      - MOODLE_DOCKER_WWWROOT=/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/lib/ajax/service.php"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cron:
+    image: moodlehq/moodle-php-apache:8.1
+    command: >
+      /bin/bash -c "while true; do php /var/www/html/admin/cli/cron.php; sleep 60; done"
+    volumes:
+      - ./moodlecode:/var/www/html
+      - ./moodledata:/var/www/moodledata
+    environment:
+      - MOODLE_DBTYPE=mysqli
+      - MOODLE_DBHOST=db
+      - MOODLE_DBNAME=moodle
+      - MOODLE_DBUSER=moodle
+      - MOODLE_DBPASSWORD=moodle_dev_aB3dE5fG7hJ9kL1m
+      - MOODLE_DOCKER_WWWROOT=/var/www/html
+    depends_on:
+      moodle:
+        condition: service_healthy
+
+
+  db:
+    image: mysql:8.0
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-file-per-table=1
+      --max_allowed_packet=512M
+      --wait_timeout=36000
+      --interactive_timeout=36000
+      --connect_timeout=600
+      --net_read_timeout=7200
+      --net_write_timeout=7200
+      --innodb_buffer_pool_size=256M
+      --innodb_flush_log_at_trx_commit=2
+      --max_connections=200
+      --skip-name-resolve
+    environment:
+      - MYSQL_ROOT_PASSWORD=moodle_dev_aB3dE5fG7hJ9kL1m
+      - MYSQL_DATABASE=moodle
+      - MYSQL_USER=moodle
+      - MYSQL_PASSWORD=moodle_dev_aB3dE5fG7hJ9kL1m
+    volumes:
+      - ./mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pmoodle_dev_aB3dE5fG7hJ9kL1m"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+  
+  phpmyadmin:
+    image: phpmyadmin:latest
+    ports:
+      - "8091:80"
+    environment:
+      - PMA_HOST=db
+      - PMA_USER=root
+      - PMA_PASSWORD=moodle_dev_aB3dE5fG7hJ9kL1m
+    depends_on:
+      - db

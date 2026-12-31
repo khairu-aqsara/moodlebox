@@ -1,6 +1,7 @@
 import { spawn } from 'child_process'
 import { promises as fs } from 'fs'
 import { join } from 'path'
+import { helperName } from './site-helpers'
 import log from 'electron-log'
 
 export const MOODLE_REPO = 'https://github.com/moodle/moodle.git'
@@ -9,7 +10,8 @@ export const MOODLE_REPO = 'https://github.com/moodle/moodle.git'
 export type GitRunner = (
   projectPath: string,
   gitArgs: string[],
-  onOutput?: (chunk: string) => void
+  onOutput?: (chunk: string, stream?: 'stdout' | 'stderr') => void,
+  signal?: AbortSignal
 ) => Promise<void>
 
 export interface GitProgress {
@@ -24,7 +26,11 @@ export interface GitProgress {
  * The container's default folder is the site's code. Git starts in / instead, because a
  * .git/config changed by code in the site could make git run other commands.
  */
-export function gitInContainerArgs(projectPath: string, gitArgs: string[]): string[] {
+export function gitInContainerArgs(
+  projectPath: string,
+  gitArgs: string[],
+  containerName: string
+): string[] {
   return [
     'compose',
     'run',
@@ -33,6 +39,8 @@ export function gitInContainerArgs(projectPath: string, gitArgs: string[]): stri
     '-T',
     '--entrypoint',
     'git',
+    '--name',
+    containerName,
     '-v',
     `${projectPath}:/project`,
     '--workdir',
@@ -40,6 +48,42 @@ export function gitInContainerArgs(projectPath: string, gitArgs: string[]): stri
     'moodle',
     '-c',
     'safe.directory=*',
+    ...gitArgs
+  ]
+}
+
+/**
+ * The same, for a git command on the site's own code. It sees only what the site's container
+ * sees, because the site's code can change .git/config, and some settings there (filters, for
+ * example) run other commands. Hooks and fsmonitor are off, and file modes are ignored, because
+ * Docker reports them differently on each system.
+ */
+export function siteGitArgs(gitArgs: string[], containerName: string): string[] {
+  return [
+    'compose',
+    'run',
+    '--rm',
+    '--no-deps',
+    '-T',
+    '--entrypoint',
+    'git',
+    '--name',
+    containerName,
+    '--workdir',
+    '/',
+    'moodle',
+    '-C',
+    '/var/www/html',
+    '-c',
+    'safe.directory=*',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.fileMode=false',
+    '-c',
+    'advice.detachedHead=false',
     ...gitArgs
   ]
 }
@@ -57,9 +101,10 @@ export function cloneArgs(tag: string): string[] {
   ]
 }
 
-/** Lists the remote tags of one major.minor branch, without the peeled ^{} lines. */
-export function lsRemoteTagsArgs(majorMinor: string): string[] {
-  return ['ls-remote', '--tags', '--refs', MOODLE_REPO, `v${majorMinor}.*`]
+/** Lists the remote tags of major.minor branches, without the peeled ^{} lines. */
+export function lsRemoteTagsArgs(...versions: string[]): string[] {
+  const patterns = versions.map((majorMinor) => `v${majorMinor}.*`)
+  return ['ls-remote', '--tags', '--refs', MOODLE_REPO, ...patterns]
 }
 
 /**
@@ -84,6 +129,24 @@ export function latestStableTag(lsRemoteOutput: string, majorMinor: string): str
   return best
 }
 
+/** The latest stable release tag of each version, in one request. */
+export async function resolveLatestTags(
+  projectPath: string,
+  versions: string[],
+  run: GitRunner = runGitInContainer
+): Promise<Record<string, string>> {
+  let output = ''
+  await run(projectPath, lsRemoteTagsArgs(...versions), (chunk) => {
+    output += chunk
+  })
+  const tags: Record<string, string> = {}
+  for (const version of versions) {
+    const tag = latestStableTag(output, version)
+    if (tag) tags[version] = tag
+  }
+  return tags
+}
+
 /**
  * Finds the latest stable release tag for a major.minor version, e.g. "5.2" gives "v5.2.6".
  * It uses `git ls-remote` in the site's container, so the GitHub API rate limit does not apply.
@@ -93,11 +156,7 @@ export async function resolveLatestTag(
   majorMinor: string,
   run: GitRunner = runGitInContainer
 ): Promise<string> {
-  let output = ''
-  await run(projectPath, lsRemoteTagsArgs(majorMinor), (chunk) => {
-    output += chunk
-  })
-  const tag = latestStableTag(output, majorMinor)
+  const tag = (await resolveLatestTags(projectPath, [majorMinor], run))[majorMinor]
   if (!tag) throw new Error(`No stable release found for Moodle ${majorMinor} on GitHub`)
   return tag
 }
@@ -136,27 +195,55 @@ export function gitErrorMessage(command: string, code: number | null, output: st
   return `git ${command} stopped before it finished (exit ${code}).${retry}`
 }
 
-export const runGitInContainer: GitRunner = (projectPath, gitArgs, onOutput) =>
-  new Promise((resolve, reject) => {
-    const proc = spawn('docker', gitInContainerArgs(projectPath, gitArgs), {
-      cwd: projectPath,
-      windowsHide: true,
-      env: process.env
-    })
+export const runGitInContainer: GitRunner = (projectPath, gitArgs, onOutput, signal) => {
+  const name = helperName('git', projectPath)
+  const dockerArgs = gitInContainerArgs(projectPath, gitArgs, name)
+  return runGit(projectPath, gitArgs[0], dockerArgs, name, onOutput, signal)
+}
+
+/** Runs git on the site's own code. */
+export const runSiteGit: GitRunner = (projectPath, gitArgs, onOutput, signal) => {
+  const name = helperName('git', projectPath)
+  return runGit(projectPath, gitArgs[0], siteGitArgs(gitArgs, name), name, onOutput, signal)
+}
+
+function runGit(
+  projectPath: string,
+  command: string,
+  dockerArgs: string[],
+  name: string,
+  onOutput: Parameters<GitRunner>[2],
+  signal?: AbortSignal
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const options = { cwd: projectPath, windowsHide: true, env: process.env }
+    const proc = spawn('docker', dockerArgs, options)
+    const stop = (): void => void proc.kill()
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
     let tail = ''
-    const collect = (data: Buffer): void => {
-      const text = data.toString()
-      tail = (tail + text).slice(-2000)
-      onOutput?.(text)
-    }
-    proc.stdout.on('data', collect)
-    proc.stderr.on('data', collect)
+    const collect =
+      (stream: 'stdout' | 'stderr') =>
+      (data: Buffer): void => {
+        const text = data.toString()
+        tail = (tail + text).slice(-2000)
+        onOutput?.(text, stream)
+      }
+    proc.stdout.on('data', collect('stdout'))
+    proc.stderr.on('data', collect('stderr'))
     proc.on('error', reject)
     proc.on('close', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error(gitErrorMessage(gitArgs[0], code, tail)))
+      signal?.removeEventListener('abort', stop)
+      if (code === 0) return resolve()
+      const fail = (): void => reject(new Error(gitErrorMessage(command, code, tail)))
+      if (!signal?.aborted) return fail()
+      // Compose exits without stopping the container, so remove it before reporting back.
+      const remove = spawn('docker', ['rm', '--force', name], options)
+      remove.on('error', fail)
+      remove.on('close', fail)
     })
   })
+}
 
 /** The site has Moodle code once config-dist.php exists (it ships in every release). */
 export async function isCodePresent(projectPath: string): Promise<boolean> {

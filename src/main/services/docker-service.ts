@@ -229,6 +229,20 @@ export class DockerService {
   }
 
   /**
+   * Start only the database, and wait until it is ready. A newer MySQL first upgrades its data,
+   * which can take longer than its health check allows; compose would then give up on the site.
+   */
+  async startDatabase(options: DockerCommand): Promise<void> {
+    await this.runDockerCompose(['up', '-d', 'db'], options)
+    await this.waitForHealthy('db', options.cwd, DOCKER.DATABASE_UPGRADE_TIMEOUT_MS)
+  }
+
+  /** A newer MySQL can't open the data of one that was killed, so it gets time to finish. */
+  async stopDatabase(options: DockerCommand): Promise<void> {
+    return this.runDockerCompose(['stop', '--timeout', '120', 'db'], options)
+  }
+
+  /**
    * Remove containers, networks, and optionally volumes with docker compose down
    */
   async composeDown(options: DockerCommand & { removeVolumes?: boolean }): Promise<void> {
@@ -269,6 +283,11 @@ export class DockerService {
           }
         } catch {
           // Container might not be running yet
+        }
+        if (lastStatus.startsWith('stopped')) {
+          throw new Error(
+            `${containerName} stopped. Check its logs: docker compose logs ${containerName}`
+          )
         }
 
         // Wait 3 seconds before next check

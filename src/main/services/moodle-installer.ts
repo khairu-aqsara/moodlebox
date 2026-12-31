@@ -5,6 +5,29 @@ import { MoodleVersion } from '../types'
 import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
 
+/**
+ * Long, because one step of a Moodle upgrade can work for minutes without any output. Only for
+ * updates: a stopped command carries on in its container, and only an update then stops that.
+ */
+export const UPDATE_IDLE_TIMEOUT_MS = 30 * 60_000
+
+/** A site that is set up for PHPUnit or Behat keeps those tools when it is updated. */
+export async function composerInstallArgs(projectPath: string): Promise<string[]> {
+  const file = join(projectPath, 'moodlecode', 'vendor', 'composer', 'installed.json')
+  const hasTestTools = await fs.readFile(file, 'utf8').then(
+    (text) => JSON.parse(text).dev === true,
+    () => false
+  )
+  return [
+    'composer',
+    'install',
+    '--no-interaction',
+    '--prefer-dist',
+    ...(hasTestTools ? [] : ['--no-dev']),
+    '--classmap-authoritative'
+  ]
+}
+
 export interface DockerExecOptions {
   container: string
   command: string[]
@@ -12,6 +35,7 @@ export interface DockerExecOptions {
   onStdout?: (data: string) => void
   onStderr?: (data: string) => void
   env?: Record<string, string>
+  idleTimeoutMs?: number
 }
 
 /**
@@ -100,7 +124,7 @@ export class MoodleInstaller {
     const installCommand = [
       'sh',
       '-c',
-      'curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer'
+      'curl -sS --connect-timeout 30 --max-time 300 https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer'
     ]
 
     return this.dockerExec({
@@ -115,7 +139,11 @@ export class MoodleInstaller {
   /**
    * Run composer install (for Moodle 5.1+)
    */
-  async runComposerInstall(projectPath: string, onLog?: (log: string) => void): Promise<void> {
+  async runComposerInstall(
+    projectPath: string,
+    onLog?: (log: string) => void,
+    idleTimeoutMs?: number
+  ): Promise<void> {
     // First, install Composer if not already installed
     await this.installComposer(projectPath, onLog)
 
@@ -123,14 +151,8 @@ export class MoodleInstaller {
 
     return this.dockerExec({
       container: 'moodle',
-      command: [
-        'composer',
-        'install',
-        '--no-interaction',
-        '--prefer-dist',
-        '--no-dev',
-        '--classmap-authoritative'
-      ],
+      command: await composerInstallArgs(projectPath),
+      idleTimeoutMs,
       cwd: projectPath,
       onStdout: onLog,
       onStderr: onLog
@@ -251,6 +273,33 @@ export class MoodleInstaller {
 
     // Set sensible defaults to suppress admin notification prompts
     await this.configureDefaults(projectPath, onLog)
+  }
+
+  /**
+   * Upgrade the database to the version of the code
+   */
+  async upgrade(projectPath: string, onLog?: (log: string) => void): Promise<void> {
+    const run = (script: string, ...args: string[]): Promise<void> =>
+      this.dockerExec({
+        container: 'moodle',
+        command: [
+          'php',
+          '-d',
+          'max_execution_time=0',
+          '-d',
+          'memory_limit=2048M',
+          `admin/cli/${script}`,
+          ...args
+        ],
+        idleTimeoutMs: UPDATE_IDLE_TIMEOUT_MS,
+        cwd: projectPath,
+        onStdout: onLog,
+        onStderr: onLog
+      })
+
+    onLog?.('⏳ Upgrading Moodle...')
+    await run('upgrade.php', '--non-interactive')
+    await run('purge_caches.php')
   }
 
   /**
@@ -443,7 +492,20 @@ export class MoodleInstaller {
       let stdout = ''
       let stderr = ''
 
+      let timedOut = false
+      let timer: NodeJS.Timeout | undefined
+      const restartTimer = (): void => {
+        clearTimeout(timer)
+        if (!options.idleTimeoutMs) return
+        timer = setTimeout(() => {
+          timedOut = true
+          proc.kill()
+        }, options.idleTimeoutMs)
+      }
+      restartTimer()
+
       proc.stdout?.on('data', (data) => {
+        restartTimer()
         const output = data.toString()
         stdout += output
         if (options.onStdout) {
@@ -452,6 +514,7 @@ export class MoodleInstaller {
       })
 
       proc.stderr?.on('data', (data) => {
+        restartTimer()
         const output = data.toString()
         stderr += output
         if (options.onStderr) {
@@ -460,7 +523,10 @@ export class MoodleInstaller {
       })
 
       proc.on('close', (code) => {
-        if (code === 0) {
+        clearTimeout(timer)
+        if (timedOut) {
+          reject(new Error('The command was stopped, because it had no output for a long time'))
+        } else if (code === 0) {
           resolve()
         } else {
           const errorMsg = stderr || stdout || `Command exited with code ${code}`
@@ -469,6 +535,7 @@ export class MoodleInstaller {
       })
 
       proc.on('error', (err) => {
+        clearTimeout(timer)
         reject(err)
       })
     })

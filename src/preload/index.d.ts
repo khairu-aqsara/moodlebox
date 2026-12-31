@@ -21,6 +21,10 @@ declare global {
         getInstalledRelease: (
           id: string
         ) => Promise<{ release: string; buildDate: string } | undefined>
+        checkForUpdate: (id: string) => Promise<UpdateCheck>
+        cancelUpdateCheck: (id: string) => Promise<void>
+        update: (id: string, version?: string) => Promise<UpdateResult>
+        clearUpdateResult: (id: string) => Promise<void>
       }
       app: {
         getLogPath: () => Promise<string>
@@ -55,15 +59,54 @@ export interface Project {
     | 'ready'
     | 'stopped'
     | 'stopping'
+    | 'updating'
     | 'deleting'
     | 'error'
   path: string
   createdAt: string
   lastUsed?: string
+  updateResult?: UpdateResult // How the last update ended, until the user has seen it
   errorMessage?: string
   progress?: ProgressInfo
   statusDetail?: string
 }
+
+export type UpdateCheck =
+  | {
+      status: 'available'
+      installed: string
+      latest: string
+      branch: string
+      snapshotBytes?: number
+      switchesToGit: boolean
+    }
+  | {
+      status: 'current'
+      installed: string
+      latest: string
+      branch: string
+      upgrades?: {
+        versions: { version: string; release: string; lts: boolean }[]
+        snapshotBytes?: number
+        switchesToGit: boolean
+        addOns?: string[]
+        updatesDocker?: boolean
+      }
+    }
+  | { status: 'weekly'; installed: string }
+  | { status: 'no-docker' | 'unreachable' }
+  | { status: 'failed'; message: string }
+
+/** How an update ended; a check result when there was nothing to install. */
+export type UpdateResult =
+  | { status: 'updated' }
+  | { status: 'edited'; files: string[] }
+  | { status: 'extra'; files: string[] }
+  | { status: 'blocked'; latest: string; files: string[] }
+  | { status: 'not-started'; installed: string; message: string }
+  | { status: 'restored'; installed: string }
+  | { status: 'error' }
+  | UpdateCheck
 
 export interface ProgressInfo {
   phase: string

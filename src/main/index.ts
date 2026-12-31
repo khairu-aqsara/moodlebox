@@ -5,6 +5,7 @@ import icon from '../../build/icon.png?asset'
 import { ProjectService } from './services/project-service'
 import { SettingsService } from './services/settings-service'
 import { readInstalledRelease } from './services/installed-release'
+import { cancelUpdateCheck } from './services/update-check'
 import log from 'electron-log'
 import { verifyAssets } from './utils/asset-path'
 import {
@@ -105,6 +106,23 @@ verifyAssets()
 
 import { WINDOW } from './constants'
 
+let quitConfirmed = false
+
+/** Quitting cuts off an update, and the site then has to be restored. */
+function confirmQuit(event: Electron.Event): void {
+  if (quitConfirmed || !projectService.isUpdating()) return
+  const choice = dialog.showMessageBoxSync({
+    type: 'warning',
+    message: 'A site is still updating',
+    detail: 'If you quit now, the update stops and the site has to be restored to its old version.',
+    buttons: ['Keep MoodleDocks open', 'Quit anyway'],
+    defaultId: 0,
+    cancelId: 0
+  })
+  if (choice === 1) quitConfirmed = true
+  else event.preventDefault()
+}
+
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
     width: WINDOW.DEFAULT_WIDTH,
@@ -133,6 +151,9 @@ function createWindow(): BrowserWindow {
   window.on('closed', () => {
     mainWindow = null
   })
+
+  // Closing the last window quits the app everywhere except on macOS.
+  if (process.platform !== 'darwin') window.on('close', confirmQuit)
 
   window.webContents.setWindowOpenHandler((details) => {
     if (isAllowedExternalUrl(details.url)) {
@@ -176,7 +197,8 @@ function setupIPCHandlers(): void {
   ipcMain.handle('projects:start', async (event, id: unknown) => {
     const validatedId = validateProjectId(id)
     await projectService.startProject(validatedId, (log) => {
-      event.sender.send('project:log', { id: validatedId, log })
+      // The start carries on when the window is closed.
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
     })
   })
 
@@ -189,6 +211,9 @@ function setupIPCHandlers(): void {
   // Delete project
   ipcMain.handle('projects:delete', async (_, id: unknown) => {
     const validatedId = validateProjectId(id)
+    // A check still running could recreate the folder after it is deleted.
+    const project = projectService.getProject(validatedId)
+    if (project) await cancelUpdateCheck(project.path)
     await projectService.deleteProject(validatedId)
   })
 
@@ -236,6 +261,32 @@ function setupIPCHandlers(): void {
   ipcMain.handle('projects:getInstalledRelease', async (_, id: unknown) => {
     const project = projectService.getProject(validateProjectId(id))
     return project ? await readInstalledRelease(project.path) : undefined
+  })
+
+  // Latest point release for the project's Moodle version (read-only)
+  ipcMain.handle('projects:checkForUpdate', async (_, id: unknown) => {
+    return await projectService.checkForUpdate(validateProjectId(id))
+  })
+
+  ipcMain.handle('projects:cancelUpdateCheck', async (_, id: unknown) => {
+    const project = projectService.getProject(validateProjectId(id))
+    if (project) await cancelUpdateCheck(project.path)
+  })
+
+  // Update to the latest point release, or to a newer version. The main process looks the
+  // release up itself, and checks that the version is one it offers.
+  ipcMain.handle('projects:update', async (event, id: unknown, version: unknown) => {
+    const validatedId = validateProjectId(id)
+    if (version !== undefined && typeof version !== 'string') throw new Error('Invalid version')
+    const sendLog = (log: string): void => {
+      // The update carries on when the window is closed.
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
+    }
+    return await projectService.updateSite(validatedId, sendLog, version)
+  })
+
+  ipcMain.handle('projects:clearUpdateResult', (_, id: unknown) => {
+    projectService.clearUpdateResult(validateProjectId(id))
   })
 
   // Get project logs
@@ -377,6 +428,8 @@ app.whenReady().then(async () => {
     app.quit()
   }
 })
+
+app.on('before-quit', confirmQuit)
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

@@ -26,9 +26,11 @@ export function bindPortsToLocalhost(content: string): { content: string; change
 }
 
 export class ComposeGenerator {
-  generate(project: Project, version: MoodleVersion): string {
-    const password = this.generatePassword()
-
+  generate(
+    project: Pick<Project, 'port' | 'dbPort' | 'phpMyAdminPort'>,
+    version: { requirements: { php: string; mysql?: string } },
+    password = this.generatePassword()
+  ): string {
     // Determine docker images based on requirements
     const moodleImage = `moodlehq/moodle-php-apache:${version.requirements.php}`
     const dbImage = `mysql:${version.requirements.mysql}`
@@ -139,6 +141,44 @@ export class ComposeGenerator {
   generateApacheConfig(version: MoodleVersion, hostPort?: number): string {
     const documentRoot = version.webroot ? `/var/www/html/${version.webroot}` : '/var/www/html'
     return this.buildApacheConfig(documentRoot, !!(version.router || version.webroot), hostPort)
+  }
+
+  /** The files of the site's config folder, by name. */
+  generateConfigFiles(version: MoodleVersion, hostPort: number): Record<string, string> {
+    const phpIni = `; MoodleDocks - PHP configuration
+; Edit this file and restart the moodle container to apply changes:
+;   docker compose restart moodle
+;
+; These settings override the PHP defaults for both the web server and cron.
+; See https://docs.moodle.org/en/PHP for Moodle PHP requirements.
+
+display_errors = Off
+max_execution_time = 300
+max_input_vars = 5000
+memory_limit = 512M
+post_max_size = 128M
+upload_max_filesize = 128M
+`
+
+    const mysqlCnf = `[mysqld]
+# MoodleDocks - Additional MySQL configuration
+# Edit this file and restart the database container to apply changes:
+#   docker compose restart db
+#
+# Performance settings are already configured via command-line flags in docker-compose.yml.
+# Use this file for additional settings such as slow query logging.
+#
+# Uncomment to enable slow query log:
+# slow_query_log = 1
+# slow_query_log_file = /var/log/mysql/slow.log
+# long_query_time = 2
+`
+
+    return {
+      'apache.conf': this.generateApacheConfig(version, hostPort),
+      'php.ini': phpIni,
+      'mysql.cnf': mysqlCnf
+    }
   }
 
   private buildApacheConfig(
