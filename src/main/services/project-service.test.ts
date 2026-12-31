@@ -503,6 +503,12 @@ describe('decideSyncedStatus', () => {
     )
   })
 
+  it('keeps an error while the containers run, until the user selects Retry', () => {
+    expect(decideSyncedStatus('error', containers({}))).toBeNull()
+    expect(decideSyncedStatus('error', containers({ healthy: false }))).toBeNull()
+    expect(decideSyncedStatus('error', containers({ healthy: false, unhealthy: true }))).toBeNull()
+  })
+
   it('leaves stopped and error projects alone when nothing is running', () => {
     expect(decideSyncedStatus('stopped', containers({ running: false, healthy: false }))).toBeNull()
     expect(decideSyncedStatus('error', containers({ running: false, healthy: false }))).toBeNull()
