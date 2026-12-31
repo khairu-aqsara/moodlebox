@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 export interface AppSettings {
   theme: 'light' | 'dark'
   workspaceFolder: string
+  showDevelopmentVersions?: boolean
 }
 
 export interface Project {
@@ -78,6 +79,10 @@ const api = {
     checkForUpdate: (id: string) => ipcRenderer.invoke('projects:checkForUpdate', id),
     cancelUpdateCheck: (id: string) => ipcRenderer.invoke('projects:cancelUpdateCheck', id),
     update: (id: string, version?: string) => ipcRenderer.invoke('projects:update', id, version),
+    getSnapshot: (id: string) => ipcRenderer.invoke('projects:getSnapshot', id),
+    takeSnapshot: (id: string) => ipcRenderer.invoke('projects:takeSnapshot', id),
+    restoreSnapshot: (id: string) => ipcRenderer.invoke('projects:restoreSnapshot', id),
+    deleteSnapshot: (id: string) => ipcRenderer.invoke('projects:deleteSnapshot', id),
     clearUpdateResult: (id: string) => ipcRenderer.invoke('projects:clearUpdateResult', id)
   },
   app: {

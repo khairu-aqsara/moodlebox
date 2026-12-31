@@ -9,7 +9,8 @@ import {
   changeVersion,
   changeWebroot,
   newerVersions,
-  prepareVersion
+  prepareVersion,
+  stableVersionsFrom
 } from './site-version'
 
 const version = (v: string, extra: Partial<MoodleVersion> = {}): MoodleVersion => ({
@@ -27,10 +28,18 @@ describe('newerVersions', () => {
     version('5.2'),
     version('5.1', { upgradeFrom: '4.2.3' }),
     version('5.0', { hidden: true }),
-    version('4.5', { type: 'lts' })
+    version('4.5', { type: 'lts' }),
+    version('main', { type: 'development' })
   ]
   const names = (branch: string, installed: string): string[] =>
     newerVersions(releases, branch, installed).map((v) => v.version)
+
+  it('knows which stable versions a development version can become', () => {
+    const from = (branch: string): string[] =>
+      stableVersionsFrom(releases, branch).map((v) => v.version)
+    expect(from('5.3')).toEqual(['5.3', '5.10'])
+    expect(from('6.0')).toEqual([])
+  })
 
   it('offers every newer version, the very next one first', () => {
     expect(names('4.5', '4.5.17')).toEqual(['5.1', '5.2', '5.3', '5.10'])

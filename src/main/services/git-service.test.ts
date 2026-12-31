@@ -13,6 +13,7 @@ import {
   cloneMoodle,
   lsRemoteTagsArgs,
   latestStableTag,
+  resolveBranch,
   resolveLatestTag,
   resolveLatestTags,
   type GitRunner
@@ -167,6 +168,21 @@ describe('isCodePresent and cloneMoodle', () => {
     expect(await isCodePresent(projectPath)).toBe(false)
   })
 
+  it('remembers the build of a branch before the code is in its place', async () => {
+    const clone = fakeClone()
+    const commands: string[] = []
+    const run: GitRunner = async (path, args, onOutput) => {
+      commands.push(args.join(' '))
+      if (args[0] === 'clone') return clone(path, args, onOutput)
+      await fs.access(join(path, 'moodlecode.partial'))
+    }
+    await cloneMoodle(projectPath, 'main', { run, isBranch: true })
+    expect(commands[0]).toContain('--branch main')
+    expect(commands.slice(1)).toEqual([
+      '-C /project/moodlecode.partial update-ref refs/moodledocks/build/installed HEAD'
+    ])
+  })
+
   it('moves a finished clone into moodlecode/', async () => {
     await cloneMoodle(projectPath, 'v5.3.2', { run: fakeClone() })
     expect(await isCodePresent(projectPath)).toBe(true)
@@ -265,6 +281,23 @@ describe('resolveLatestTags', () => {
     })
     expect(run).toHaveBeenCalledTimes(1)
     expect(run.mock.calls[0][1].slice(-2)).toEqual(['v5.2.*', 'v9.9.*'])
+  })
+})
+
+describe('resolveBranch', () => {
+  const commit = 'a8cfae9d7aa3eab9c4771e5f667eef0f60c92b2c'
+
+  it('returns the newest commit of the branch', async () => {
+    const run = vi.fn<GitRunner>(async (_path, _args, onOutput) => {
+      onOutput?.(' Container demo Creating\n', 'stderr')
+      onOutput?.(`${commit}\trefs/heads/main\n`, 'stdout')
+    })
+    expect(await resolveBranch('/p', 'main', run)).toBe(commit)
+    expect(run.mock.calls[0][1]).toEqual(['ls-remote', MOODLE_REPO, 'refs/heads/main'])
+  })
+
+  it('fails when the branch does not exist', async () => {
+    await expect(resolveBranch('/p', 'main', async () => {})).rejects.toThrow('not found')
   })
 })
 

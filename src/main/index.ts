@@ -87,8 +87,10 @@ if (process.platform === 'darwin' && app.isPackaged) {
 app.setPath('userData', join(app.getPath('appData'), app.isPackaged ? 'MoodleBox' : 'moodlebox'))
 
 // Initialize services
-const projectService = new ProjectService()
 const settingsService = new SettingsService()
+const projectService = new ProjectService(
+  () => settingsService.getSettings().showDevelopmentVersions === true
+)
 
 // Store reference to main window for proper restoration
 let mainWindow: BrowserWindow | null = null
@@ -113,8 +115,10 @@ function confirmQuit(event: Electron.Event): void {
   if (quitConfirmed || !projectService.isUpdating()) return
   const choice = dialog.showMessageBoxSync({
     type: 'warning',
-    message: 'A site is still updating',
-    detail: 'If you quit now, the update stops and the site has to be restored to its old version.',
+    message: 'MoodleDocks is still working on a site',
+    detail:
+      'If you quit now, this work stops. A site that was updating or being restored then has to ' +
+      'be restored from its snapshot.',
     buttons: ['Keep MoodleDocks open', 'Quit anyway'],
     defaultId: 0,
     cancelId: 0
@@ -283,6 +287,28 @@ function setupIPCHandlers(): void {
       if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
     }
     return await projectService.updateSite(validatedId, sendLog, version)
+  })
+
+  ipcMain.handle('projects:getSnapshot', async (_, id: unknown) => {
+    return await projectService.getSnapshot(validateProjectId(id))
+  })
+
+  ipcMain.handle('projects:takeSnapshot', async (event, id: unknown) => {
+    const validatedId = validateProjectId(id)
+    await projectService.takeSnapshot(validatedId, (log) => {
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
+    })
+  })
+
+  ipcMain.handle('projects:restoreSnapshot', async (event, id: unknown) => {
+    const validatedId = validateProjectId(id)
+    await projectService.restoreSnapshot(validatedId, (log) => {
+      if (!event.sender.isDestroyed()) event.sender.send('project:log', { id: validatedId, log })
+    })
+  })
+
+  ipcMain.handle('projects:deleteSnapshot', async (_, id: unknown) => {
+    await projectService.deleteSnapshot(validateProjectId(id))
   })
 
   ipcMain.handle('projects:clearUpdateResult', (_, id: unknown) => {

@@ -6,6 +6,8 @@ import log from 'electron-log'
 export interface AppSettings {
   theme: 'light' | 'dark'
   workspaceFolder: string
+  /** Not there until the user first saves it */
+  showDevelopmentVersions?: boolean
 }
 
 interface SettingsStoreSchema {

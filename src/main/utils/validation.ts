@@ -1,3 +1,4 @@
+import { MAIN_VERSION } from '../constants'
 import { Project } from '../types'
 import type { AppSettings } from '../services/settings-service'
 
@@ -36,6 +37,7 @@ export function validatePort(val: unknown): number {
  * Validates Moodle version format (x.y, e.g., "4.4", "5.1")
  */
 export function validateMoodleVersion(val: unknown): string {
+  if (val === MAIN_VERSION) return val
   if (typeof val !== 'string' || !/^\d+\.\d+(\.\d+)?$/.test(val)) {
     throw new Error('Moodle version must be in format "x.y" (e.g., "4.4", "5.1")')
   }
@@ -113,6 +115,12 @@ export function validateSettingsUpdate(val: unknown): Partial<AppSettings> {
   }
   if ('workspaceFolder' in input) {
     updates.workspaceFolder = validatePath(input.workspaceFolder)
+  }
+  if ('showDevelopmentVersions' in input) {
+    if (typeof input.showDevelopmentVersions !== 'boolean') {
+      throw new Error('Show development versions must be true or false')
+    }
+    updates.showDevelopmentVersions = input.showDevelopmentVersions
   }
   return updates
 }

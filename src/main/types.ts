@@ -4,6 +4,23 @@ import type { UpdateCheck } from './services/update-check'
 /** How an update ended; a check result when there was nothing to install. */
 export type UpdateResult = UpdateOutcome | UpdateCheck | { status: 'error' }
 
+/** What the snapshot dialog shows. */
+export interface SnapshotInfo {
+  /** Not there when the site has no snapshot */
+  snapshot?: {
+    release: string
+    createdAt: string
+    bytes?: number
+    /** False without the add-ons: it was saved by an older version of MoodleDocks */
+    complete: boolean
+  }
+  /** The site needs its snapshot to recover from an update or a restore that was cut off */
+  needed: boolean
+  /** The size of a new snapshot; unknown when a large site takes too long to measure */
+  newBytes?: number
+  enoughSpace: boolean
+}
+
 export interface Project {
   id: string
   name: string
@@ -41,7 +58,8 @@ export interface ProgressInfo {
 
 export interface MoodleVersion {
   version: string
-  type: 'lts' | 'stable'
+  type: 'lts' | 'stable' | 'development'
+  branch?: string // Installed from this branch and not from a release tag
   download?: string // URL to download Moodle source (resolved at install time if absent)
   requirements: {
     php: string

@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { MOODLE_REPO, runSiteGit, type GitRunner } from './git-service'
+import { BUILDS, MOODLE_REPO, runSiteGit, type GitRunner } from './git-service'
 import { runProjectShell, type ShellRunner } from './snapshot'
 
 /** Moodle calls the first release of a version "5.3", while its tag is v5.3.0. */
@@ -9,6 +9,13 @@ export function tagFor(release: string): string {
   if (!match) throw new Error(`Moodle ${release} has no release tag`)
   return `v${match[1]}.${match[2] ?? 0}`
 }
+
+/** Where the site's repository keeps a build of a branch, which has no tag. */
+export const buildRef = (commit: string): string => `${BUILDS}${commit}`
+
+/** Everything except a full ref or a commit is a release tag. */
+const fullRef = (ref: string): string =>
+  /^(refs\/|[0-9a-f]{40}$)/.test(ref) ? ref : `refs/tags/${ref}`
 
 async function gitOutput(path: string, args: string[], run: GitRunner): Promise<string> {
   let output = ''
@@ -38,13 +45,13 @@ export async function isGitSite(path: string, run: GitRunner = runSiteGit): Prom
   }
 }
 
-/** Downloads one release tag, unless the site already has it. */
+/** Downloads one release tag or build, unless the site already has it. */
 export async function ensureTag(
   path: string,
   tag: string,
   run: GitRunner = runSiteGit
 ): Promise<void> {
-  const ref = `refs/tags/${tag}`
+  const ref = fullRef(tag)
   if ((await gitOutput(path, ['for-each-ref', '--format=%(refname)', ref], run)).trim()) return
   // A shallow fetch into a full clone would cut off its history.
   const shallow = await gitOutput(path, ['rev-parse', '--is-shallow-repository'], run)
@@ -52,10 +59,47 @@ export async function ensureTag(
 }
 
 function fetchTag(path: string, tag: string, shallow: boolean, run: GitRunner): Promise<void> {
-  const ref = `refs/tags/${tag}`
+  const ref = fullRef(tag)
+  const source = ref.startsWith(BUILDS) ? ref.slice(BUILDS.length) : ref
   const depth = shallow ? ['--depth', '1'] : []
-  return run(path, ['fetch', '--no-tags', '--progress', ...depth, MOODLE_REPO, `${ref}:${ref}`])
+  return run(path, ['fetch', '--no-tags', '--progress', ...depth, MOODLE_REPO, `${source}:${ref}`])
 }
+
+/**
+ * The commit of the branch that the site's code is based on, also when the user has added
+ * commits, pulled a newer build or only fetched one.
+ */
+export async function installedBuild(
+  path: string,
+  branch: string,
+  run: GitRunner = runSiteGit
+): Promise<string> {
+  const options = ['--merged=HEAD', '--sort=-committerdate', '--count=1', '--format=%(objectname)']
+  const updated = (await gitOutput(path, ['for-each-ref', ...options, BUILDS], run)).trim()
+  // A git pull of the user is only recorded in the remote branch. Git fails when that branch
+  // is not there, or when a shallow history doesn't connect it to the code.
+  const remote = ['merge-base', 'HEAD', `refs/remotes/origin/${branch}`]
+  const pulled = (await gitOutput(path, remote, run).catch(() => '')).trim()
+  if (!pulled) {
+    // A user's fetch with a depth cuts the history, but git also logs where the branch has been.
+    const head = await currentCommit(path, run)
+    const log = ['log', '--walk-reflogs', '--format=%H', `refs/remotes/origin/${branch}`, '--']
+    const earlier = await gitOutput(path, log, run).catch(() => '')
+    if (earlier.split('\n').includes(head)) return head
+    if (updated) return updated
+    throw new Error(`This site's code is not based on a build of Moodle's ${branch} branch.`)
+  }
+  if (!updated) return pulled
+  const newestFirst = ['log', '--no-walk=sorted', '--format=%H', updated, pulled]
+  return (await gitOutput(path, newestFirst, run)).split('\n')[0].trim()
+}
+
+/** Remembers a build, because a later fetch can hide where the site's code came from. */
+export const keepBuild = (
+  path: string,
+  commit: string,
+  run: GitRunner = runSiteGit
+): Promise<void> => run(path, ['update-ref', buildRef(commit), commit])
 
 /** Adds git to a site installed from a ZIP file. The site's files stay as they are. */
 export async function switchToGit(
@@ -68,33 +112,26 @@ export async function switchToGit(
   await run(path, ['reset', '--quiet', tag])
 }
 
-async function changedFiles(
-  path: string,
-  tag: string,
-  filter: string,
-  run: GitRunner
-): Promise<string[]> {
-  const options = ['--no-ext-diff', '--no-textconv', '--no-renames', '--name-only']
-  const args = ['diff', ...options, `--diff-filter=${filter}`, '-z', tag, '--']
-  return (await gitOutput(path, args, run)).split('\0').filter(Boolean)
-}
-
 /**
- * Core files that differ from the release. Comparing with the release and not with the last
+ * How the site's Moodle files differ from a release or a commit. This reads all of them, which
+ * takes seconds, so ask once for everything. Comparing with the release and not with the last
  * commit also finds changes that were committed.
  */
-export const editedFiles = (
+export async function compareCode(
   path: string,
-  tag: string,
+  ref: string,
   run: GitRunner = runSiteGit
-): Promise<string[]> => changedFiles(path, tag, 'a', run)
-
-/** Files in the site's git repository that the release doesn't have; an update removes them. */
-export const extraFiles = (
-  path: string,
-  tag: string,
-  run: GitRunner = runSiteGit
-): Promise<string[]> => changedFiles(path, tag, 'A', run)
+): Promise<{ edited: string[]; deleted: string[]; extra: string[] }> {
+  const options = ['--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z']
+  const fields = (await gitOutput(path, ['diff', ...options, ref, '--'], run)).split('\0')
+  // Sets, because a file that git is still merging is listed twice
+  const [edited, deleted, extra] = [new Set<string>(), new Set<string>(), new Set<string>()]
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const list = fields[i] === 'D' ? deleted : fields[i] === 'A' ? extra : edited
+    list.add(fields[i + 1])
+  }
+  return { edited: [...edited], deleted: [...deleted], extra: [...extra] }
+}
 
 /** Files of the site at paths that the new release adds. Git would refuse to overwrite them. */
 export async function blockingFiles(
@@ -157,7 +194,7 @@ export async function alignWithTag(
   tag: string,
   run: GitRunner = runSiteGit
 ): Promise<void> {
-  await run(path, ['update-ref', '--no-deref', 'HEAD', `refs/tags/${tag}^{commit}`])
+  await run(path, ['update-ref', '--no-deref', 'HEAD', `${fullRef(tag)}^{commit}`])
   await run(path, ['reset', '--quiet'])
 }
 
@@ -175,7 +212,7 @@ export async function checkOut(
 }
 
 /** Everything in the code folder that isn't in git: add-ons and other files of the user. */
-async function ownFiles(path: string, run: GitRunner): Promise<string[]> {
+export async function ownFiles(path: string, run: GitRunner = runSiteGit): Promise<string[]> {
   const options = ['--others', '--directory', '--no-empty-directory']
   // Only Moodle's own ignore file counts: people list their add-ons in .git/info/exclude.
   const args = ['ls-files', ...options, '--exclude-per-directory=.gitignore', '-z']
@@ -183,6 +220,137 @@ async function ownFiles(path: string, run: GitRunner): Promise<string[]> {
     .split('\0')
     .filter((file) => file && !file.startsWith('.'))
     .map((file) => file.replace(/\/$/, ''))
+}
+
+// The Composer files have their own place in a snapshot. Developer tools can be very large, so
+// a snapshot leaves them out and a restore leaves them alone.
+const NOT_OWN = ['vendor', 'node_modules']
+
+/** Add-ons that the user added to the site's git repository as repositories of their own. */
+async function submodules(path: string, run: GitRunner): Promise<string[]> {
+  return (await gitOutput(path, ['ls-files', '--stage', '-z'], run))
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+}
+
+/** Files that are not in git, also what a .gitignore hides: it can list an add-on. */
+async function ownFilesOnDisk(path: string, run: GitRunner): Promise<string[]> {
+  const args = ['ls-files', '--others', '--directory', '--no-empty-directory', '-z']
+  return (await gitOutput(path, args, run))
+    .split('\0')
+    .map((file) => file.replace(/\/$/, ''))
+    .filter((file) => file && !NOT_OWN.includes(file))
+}
+
+/** Everything in the code folder that git can't bring back. */
+export const ownCode = async (path: string, run: GitRunner): Promise<string[]> => [
+  ...(await ownFilesOnDisk(path, run)),
+  ...(await submodules(path, run))
+]
+
+/** Files whose changes git doesn't report, because the user told it to ignore them. */
+async function flaggedFiles(path: string, run: GitRunner): Promise<string[]> {
+  return (await gitOutput(path, ['ls-files', '-v', '-z'], run))
+    .split('\0')
+    .filter((entry) => /^[a-zS] /.test(entry))
+    .map((entry) => entry.slice(2))
+}
+
+/** The name has one character for each byte; see codeGit. */
+async function isMissing(path: string, file: string): Promise<boolean> {
+  const name = Buffer.from(file, 'latin1')
+  try {
+    await fs.lstat(Buffer.concat([Buffer.from(join(path, 'moodlecode', '/')), name]))
+    return false
+  } catch (error) {
+    // A file that the user may not look at does exist, and tar runs as root.
+    return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')
+  }
+}
+
+/**
+ * How the code differs from its commit: what to save, and what the user deleted. A path can be
+ * in both, for example a file that the user replaced with a folder: a restore first deletes
+ * and then extracts.
+ */
+export async function codeChanges(
+  path: string,
+  run: GitRunner
+): Promise<{ save: string[]; deleted: string[] }> {
+  // Together, because the site is down while they run
+  const [own, changes, flaggedByUser, repositories] = await Promise.all([
+    ownFilesOnDisk(path, run),
+    compareCode(path, 'HEAD', run),
+    flaggedFiles(path, run),
+    submodules(path, run)
+  ])
+  const edited = [...changes.edited, ...changes.extra]
+  const deleted = new Set(changes.deleted)
+  const flagged: string[] = []
+  for (const file of flaggedByUser) {
+    if (await isMissing(path, file)) deleted.add(file)
+    else flagged.push(file)
+  }
+  // A submodule that the user deleted is still listed.
+  const present: string[] = []
+  for (const file of repositories) {
+    if (!(await isMissing(path, file))) present.push(file)
+  }
+  return { save: [...new Set([...own, ...edited, ...flagged, ...present])], deleted: [...deleted] }
+}
+
+/** Keeps the commit of a snapshot in the repository when the user's branch moves away from it. */
+export const keepCommit = (path: string, commit: string, run: GitRunner): Promise<void> =>
+  run(path, ['update-ref', '--no-deref', 'refs/moodledocks/snapshot', commit])
+
+/**
+ * Makes the code exactly as in a commit. For the first commit, `newIndex` makes sure of it: with
+ * a new index, git also overwrites files that the user told it to ignore, and a damaged index
+ * can't stop it. That writes every file again, which is slow.
+ */
+export async function resetCode(
+  path: string,
+  commit: string,
+  newIndex: boolean,
+  run: GitRunner,
+  // On Linux, only writing a file again also repairs its permissions, which Docker Desktop
+  // doesn't need.
+  mayKeepFiles = process.platform !== 'linux'
+): Promise<boolean> {
+  const reset = (): Promise<void> => checkOut(path, commit, { run, force: true })
+  if (!newIndex) {
+    await reset()
+    return true
+  }
+  const succeeded = (): Promise<boolean> =>
+    reset().then(
+      () => true,
+      () => false
+    )
+  // A good index without such files lets git leave the files that are right alone.
+  const isIndexGood = (): Promise<boolean> =>
+    flaggedFiles(path, run).then(
+      (files) => files.length === 0,
+      () => false
+    )
+  if (mayKeepFiles && (await isIndexGood()) && (await succeeded())) return true
+  await run(path, ['read-tree', '--empty'])
+  if (await succeeded()) return true
+  // The repository can be damaged. The list of files is enough to remove them later.
+  await run(path, ['read-tree', commit])
+  return false
+}
+
+export async function hasCommit(
+  path: string,
+  commit: string,
+  run: GitRunner = runSiteGit
+): Promise<boolean> {
+  return run(path, ['cat-file', '-e', `${commit}^{commit}`]).then(
+    () => true,
+    () => false
+  )
 }
 
 /** The site's own folders that are Moodle add-ons. */

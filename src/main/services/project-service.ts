@@ -8,21 +8,26 @@ import Store from 'electron-store'
 import log from 'electron-log'
 import { getAssetPath } from '../utils/asset-path'
 import { join, sep, resolve, dirname } from 'path'
-import { PROJECT_SYNC, PORTS } from '../constants'
-import type { UpdateResult } from '../types'
+import { MAIN_VERSION, PROJECT_SYNC, PORTS } from '../constants'
+import type { SnapshotInfo, UpdateResult } from '../types'
 import { stopHelpers } from './site-helpers'
 import {
   interruptedUpdate,
   restoreInterrupted,
   updateFile,
   updateSite,
+  type InterruptedUpdate,
   type UpdateRequest
 } from './site-updater'
-import { newerVersions } from './site-version'
-import { checkForUpdate, type UpdateCheck } from './update-check'
+import { readInstalledRelease } from './installed-release'
+import { prepareRestore, SiteDownError, takeSnapshot } from './site-snapshot'
+import { newerVersions, stableVersionsFrom } from './site-version'
+import { codeArchive, deleteSnapshot, readSnapshot, undoSnapshotCompose } from './snapshot'
+import { readSnapshotInfo } from './snapshot-info'
+import { checkForUpdate, type DevelopmentOptions, type UpdateCheck } from './update-check'
 
-const interruptedMessage = (update: { from: string }): string =>
-  `The update was interrupted. Select Retry to restore the site to ${update.from}.`
+const interruptedMessage = (update: InterruptedUpdate): string =>
+  `The ${update.restoring ? 'restore' : 'update'} was interrupted. Select Retry to restore the site to ${update.from}.`
 
 interface ProjectStoreSchema {
   projects: Project[]
@@ -115,14 +120,15 @@ export class ProjectService {
   }
 
   private assertNotUpdating(id: string): void {
-    if (this.updating.has(id)) throw new Error('An update is still running for this site.')
+    if (this.updating.has(id)) throw new Error('Another operation is still running for this site.')
   }
 
   private isSyncProtected(project: Project): boolean {
     return this.operationsInFlight.has(project.id)
   }
 
-  constructor() {
+  /** `showDevelopmentVersions` is the user's setting; a site that is on main works without it. */
+  constructor(private readonly showDevelopmentVersions: () => boolean = () => false) {
     const rawStore = new Store<ProjectStoreSchema>({
       defaults: {
         projects: []
@@ -1062,7 +1068,7 @@ export class ProjectService {
       sendLog?.(line)
     }
     try {
-      const version = this.findVersion(project)
+      this.findVersion(project)
 
       // Check Docker daemon
       const dockerAvailable = await this.dockerService.checkDockerInstalled()
@@ -1083,6 +1089,8 @@ export class ProjectService {
         return
       }
 
+      // A copy from before the app was closed could still be reading or replacing the site's data.
+      await stopHelpers(project.path).catch((error) => log.warn('Could not stop helpers:', error))
       if (!(await this.restoreIfInterrupted(project, onLog))) return
 
       try {
@@ -1112,7 +1120,9 @@ export class ProjectService {
         const { LifecycleManager } = await import('./lifecycle-manager')
         const lifecycleManager = new LifecycleManager()
 
-        await lifecycleManager.startProject(project, version, onStatusUpdate, onLog)
+        // A restored snapshot can have another version of Moodle.
+        const current = this.findVersion(this.getProject(id) ?? project)
+        await lifecycleManager.startProject(project, current, onStatusUpdate, onLog)
       } catch (err: unknown) {
         // Error already handled by lifecycle manager, but ensure state is updated
         const errorMessage = err instanceof Error ? err.message : String(err)
@@ -1144,6 +1154,24 @@ export class ProjectService {
       lts: release.type === 'lts'
     }))
 
+  private developmentOptions(project: Project): DevelopmentOptions | undefined {
+    const releases = this.versionsData?.releases ?? []
+    const main = releases.find(({ version }) => version === MAIN_VERSION)
+    const installed = project.moodleVersion === MAIN_VERSION
+    if (!main?.branch || !(installed || this.showDevelopmentVersions())) return undefined
+    return {
+      version: main.version,
+      branch: main.branch,
+      upgradeFrom: main.upgradeFrom,
+      installed,
+      stableFrom: (branch) =>
+        stableVersionsFrom(releases, branch).map(({ version, type }) => ({
+          version,
+          lts: type === 'lts'
+        }))
+    }
+  }
+
   /** Looks for a newer point release, or for newer versions when there is none. */
   async checkForUpdate(id: string): Promise<UpdateCheck> {
     const project = this.getProject(id)
@@ -1153,7 +1181,8 @@ export class ProjectService {
       () => this.checkDocker(),
       undefined,
       undefined,
-      this.newerVersions
+      this.newerVersions,
+      this.developmentOptions(project)
     )
   }
 
@@ -1195,7 +1224,10 @@ export class ProjectService {
     onLog: (line: string) => void
   ): Promise<boolean> {
     try {
-      if (!(await interruptedUpdate(project.path))) return true
+      if (!(await interruptedUpdate(project.path))) {
+        await undoSnapshotCompose(project.path)
+        return true
+      }
       const onStep: UpdateRequest['onStep'] = (phase, message) =>
         this.showUpdateStep(project.id, { phase, message })
       onStep('restore', 'Restoring the site...')
@@ -1203,6 +1235,7 @@ export class ProjectService {
         { path: project.path, onStep, onLog },
         await this.updateSteps(project, onLog)
       )
+      await this.matchVersion(project)
       this.updating.delete(project.id)
       return true
     } catch (error) {
@@ -1245,6 +1278,7 @@ export class ProjectService {
       const interrupted = await interruptedUpdate(project.path)
       // An update would replace the snapshot that this site still needs.
       if (interrupted) throw new Error(interruptedMessage(interrupted))
+      await undoSnapshotCompose(project.path)
     } catch (error) {
       this.updating.delete(id)
       this.operationsInFlight.delete(id)
@@ -1259,20 +1293,31 @@ export class ProjectService {
         undefined,
         // Only the dialog needs these.
         async () => ({ switchesToGit: false }),
-        this.newerVersions
+        this.newerVersions,
+        this.developmentOptions(project)
       )
       // A site goes to its latest point release first, and then to a version that is offered.
       const upgrade =
         target && check.status === 'current'
           ? check.upgrades?.versions.find((offered) => offered.version === target)
           : undefined
-      const to = upgrade
-        ? this.versionsData?.releases.find((release) => release.version === upgrade.version)
-        : undefined
+      // A new build of main can need other images, so it is handled as an upgrade.
+      const isNewBuild = !target && check.status === 'available' && !!check.commit
+      const newVersion = isNewBuild ? MAIN_VERSION : upgrade?.version
+      const to = this.versionsData?.releases.find((release) => release.version === newVersion)
       const isCurrent = check.status === 'current'
       if ((!isCurrent && check.status !== 'available') || (target ? !to : isCurrent)) {
-        this.showSettled(id, before, check)
-        return check
+        // For example when GitHub did not answer this time; the check alone would not say so.
+        const result: UpdateResult =
+          target && isCurrent
+            ? {
+                status: 'not-started',
+                installed: check.installed,
+                message: `Moodle ${target} is not available at the moment. Try again later.`
+              }
+            : check
+        this.showSettled(id, before, result)
+        return result
       }
 
       updateLog = await openStartLog(project.path)
@@ -1284,11 +1329,14 @@ export class ProjectService {
       // The code can be newer than the project says, when the user upgraded it by hand.
       const installed =
         this.versionsData?.releases.find((release) => release.version === check.branch) ?? version
+      const onMain = project.moodleVersion === MAIN_VERSION
       const outcome = await updateSite(
         {
           path: project.path,
           from: check.installed,
           to: newRelease,
+          fromBranch: onMain ? check.branch : undefined,
+          commit: isNewBuild ? check.commit : upgrade?.commit,
           composer: !!(to ?? installed).composer,
           newVersion: !!to,
           newLayout: !!to?.webroot && !installed.webroot,
@@ -1310,6 +1358,149 @@ export class ProjectService {
     } finally {
       updateLog?.end()
       this.updating.delete(id)
+      this.operationsInFlight.delete(id)
+    }
+  }
+
+  /** After a restore, the site can be on another version than the one that is stored. */
+  private async matchVersion(project: Project): Promise<void> {
+    if ((await readSnapshot(project.path))?.onMain) {
+      this.updateProject(project.id, { moodleVersion: MAIN_VERSION })
+      return
+    }
+    const release = (await readInstalledRelease(project.path))?.release
+    const branch = /^\d+\.\d+/.exec(release ?? '')?.[0]
+    const known = this.versionsData?.releases.some(({ version }) => version === branch)
+    if (branch && known) this.updateProject(project.id, { moodleVersion: branch })
+  }
+
+  async getSnapshot(id: string): Promise<SnapshotInfo> {
+    const project = this.getProject(id)
+    if (!project) throw new Error('Project not found')
+    return readSnapshotInfo(project.path)
+  }
+
+  /**
+   * Runs one snapshot action on a site that nothing else is working on. When the action fails
+   * before it changed the site, the site gets its status back and the error goes to the caller.
+   */
+  private async snapshotAction(
+    id: string,
+    allowed: Project['status'][],
+    sendLog: ((log: string) => void) | undefined,
+    action: (project: Project, onLog: (line: string) => void) => Promise<Project['status']>
+  ): Promise<void> {
+    const project = this.getProject(id)
+    if (!project) throw new Error('Project not found')
+    if (this.operationsInFlight.has(id)) {
+      throw new Error('Another operation is still running for this site.')
+    }
+    if (!allowed.includes(project.status)) {
+      throw new Error('This is not possible while the site has its current status.')
+    }
+    this.operationsInFlight.add(id)
+    this.updating.add(id)
+    let actionLog: WriteStream | null = null
+    try {
+      // The site needs its snapshot to recover, so nothing may replace or remove it.
+      const interrupted = await interruptedUpdate(project.path)
+      if (interrupted) throw new Error(interruptedMessage(interrupted))
+      await undoSnapshotCompose(project.path)
+      if (!(await this.checkDocker())) {
+        throw new Error('Docker is not running. Start Docker and try again.')
+      }
+      actionLog = await openStartLog(project.path)
+      const status = await action(project, (line) => {
+        actionLog?.write(line.endsWith('\n') ? line : `${line}\n`)
+        sendLog?.(line)
+      })
+      if (status === 'ready' || status === 'stopped') {
+        this.showSettled(id, status, { status: 'updated' })
+      }
+    } catch (error) {
+      log.error(`Snapshot action on ${project.name} failed:`, error)
+      if (error instanceof SiteDownError) {
+        this.showError(id, error)
+        return
+      }
+      const { status, statusDetail, errorMessage } = project
+      this.updateProject(id, { status, statusDetail, errorMessage, progress: undefined })
+      throw error
+    } finally {
+      actionLog?.end()
+      this.updating.delete(id)
+      this.operationsInFlight.delete(id)
+    }
+  }
+
+  private showStep(id: string): UpdateRequest['onStep'] {
+    return (phase, message) => this.showUpdateStep(id, { phase, message })
+  }
+
+  /** Saves a snapshot, which replaces the one the site has. */
+  async takeSnapshot(id: string, sendLog?: (log: string) => void): Promise<void> {
+    await this.snapshotAction(id, ['ready', 'stopped'], sendLog, async (project, onLog) => {
+      const installed = await readInstalledRelease(project.path)
+      if (!installed) throw new Error('The installed Moodle release could not be read.')
+      const onMain = project.moodleVersion === MAIN_VERSION
+      // Every build of main has the same release name.
+      const release = onMain
+        ? `${installed.release} (Build: ${installed.buildDate.replaceAll('-', '')})`
+        : installed.release
+      const wasRunning = project.status === 'ready'
+      const { path } = project
+      const request = { path, release, wasRunning, onStep: this.showStep(id), onLog }
+      await takeSnapshot(request, await this.updateSteps(project, onLog))
+      return project.status
+    })
+  }
+
+  /** Puts the whole site back to its snapshot and starts it. */
+  async restoreSnapshot(id: string, sendLog?: (log: string) => void): Promise<void> {
+    const allowed: Project['status'][] = ['ready', 'stopped', 'error']
+    await this.snapshotAction(id, allowed, sendLog, async (project, onLog) => {
+      const snapshot = await readSnapshot(project.path)
+      if (!snapshot) throw new Error('This site has no snapshot.')
+      if (!existsSync(codeArchive(project.path))) {
+        throw new Error("This snapshot has no copy of the site's add-ons. Take a new snapshot.")
+      }
+      const steps = await this.updateSteps(project, onLog)
+      const request = { path: project.path, onStep: this.showStep(id), onLog }
+      await prepareRestore(request, snapshot, steps)
+      try {
+        await restoreInterrupted(request, steps)
+        await this.matchVersion(project)
+      } catch (error) {
+        throw new SiteDownError(error instanceof Error ? error.message : String(error))
+      }
+      try {
+        await steps.startContainers()
+        await steps.finishStart()
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new SiteDownError(
+          `The site was restored to ${snapshot.release}, but it could not start: ${reason}`
+        )
+      }
+      onLog(`✅ The site was restored to Moodle ${snapshot.release}`)
+      return 'ready'
+    })
+  }
+
+  async deleteSnapshot(id: string): Promise<void> {
+    const project = this.getProject(id)
+    if (!project) throw new Error('Project not found')
+    if (this.operationsInFlight.has(id)) {
+      throw new Error('Another operation is still running for this site.')
+    }
+    this.operationsInFlight.add(id)
+    try {
+      const interrupted = await interruptedUpdate(project.path)
+      if (interrupted) throw new Error(interruptedMessage(interrupted))
+      // A copy from before the app was closed could still be writing to a new snapshot.
+      await stopHelpers(project.path).catch((error) => log.warn('Could not stop helpers:', error))
+      await deleteSnapshot(project.path)
+    } finally {
       this.operationsInFlight.delete(id)
     }
   }

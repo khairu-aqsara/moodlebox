@@ -53,6 +53,43 @@ afterEach(() => {
 })
 
 describe('UpdateDialog', () => {
+  describe('with main', () => {
+    const main = { version: 'main', release: '6.0dev (Build: 20261215)', lts: false }
+    const current = { status: 'current' as const, installed: '5.3.2', latest: '5.3.2' }
+    const show = async (check: UpdateCheck): Promise<string> => {
+      checkForUpdate.mockResolvedValue(check)
+      open()
+      await waitFor(() => expect(screen.queryByText(/Checking/)).toBeNull())
+      return document.body.textContent ?? ''
+    }
+
+    it('warns before a stable site moves to main', async () => {
+      const upgrades = { versions: [main], switchesToGit: false }
+      const text = await show({ ...current, branch: '5.3', upgrades })
+      expect(text).toContain('Main: Moodle 6.0dev (Build: 20261215)')
+      expect(text).toContain('It changes every week and can break.')
+      fireEvent.click(screen.getByText('Upgrade to 6.0dev (Build: 20261215)'))
+      expect(onUpdate).toHaveBeenCalledWith('main')
+    })
+
+    it('says that a newer build of main closes the way to a stable version', async () => {
+      const stable = { version: '6.0', release: '6.0', lts: false }
+      const upgrades = { versions: [stable, main], switchesToGit: false }
+      await show({ ...current, installed: '6.0dev (1)', branch: 'main', upgrades })
+      expect(screen.getByRole('status').textContent).toContain('This site is on 6.0dev (1). You')
+      expect(screen.queryByText(/can no longer move/)).toBeNull()
+      fireEvent.click(screen.getByLabelText(/Main/))
+      expect(screen.getByText(/can no longer move/)).toBeTruthy()
+    })
+
+    it('reports a site on the latest build', async () => {
+      await show({ ...current, installed: '6.0dev', latest: '6.0dev', branch: 'main' })
+      expect(screen.getByRole('status').textContent).toBe(
+        'This site is on 6.0dev, the latest build of main.'
+      )
+    })
+  })
+
   it('shows that it is checking, for the site it was opened on', () => {
     checkForUpdate.mockReturnValue(new Promise(() => {}))
     open()
@@ -60,6 +97,16 @@ describe('UpdateDialog', () => {
       'Checking for the latest Moodle 5.3 release…'
     )
     expect(checkForUpdate).toHaveBeenCalledWith('p1')
+  })
+
+  it('says that the update replaces the snapshot the site has', async () => {
+    const replaces = new Date(2026, 11, 30, 9, 5).toISOString()
+    checkForUpdate.mockResolvedValue({ ...available, replaces })
+    open()
+    expect(await screen.findByText(/replaces the one from/)).toHaveProperty(
+      'textContent',
+      'The new snapshot replaces the one from 30 Dec 2026, 09:05.'
+    )
   })
 
   it.each<[string, UpdateCheck, string]>([

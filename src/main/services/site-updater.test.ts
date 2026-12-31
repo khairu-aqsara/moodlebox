@@ -7,6 +7,7 @@ import {
   interruptedUpdate,
   restoreInterrupted,
   updateSite,
+  writeUpdateFile,
   type UpdateSteps,
   type UpdateRequest
 } from './site-updater'
@@ -58,6 +59,12 @@ describe('updateSite', () => {
       changeVersion: record('changeVersion'),
       startDatabase: record('startDatabase'),
       stopHelpers: record('stopHelpers'),
+      hasCommit: record('hasCommit', true),
+      resetCode: record('resetCode', true),
+      withSnapshotCompose: (checks) => checks(),
+      stopOthers: record('stopOthers'),
+      removeOwnCode: record('removeOwnCode'),
+      restoreOwnCode: record('restoreOwnCode'),
       restoreSettings: record('restoreSettings'),
       leftoverFiles: record('leftoverFiles', [] as string[]),
       checkFolders: record('checkFolders'),
@@ -66,8 +73,12 @@ describe('updateSite', () => {
       clearGitLock: record('clearGitLock'),
       switchToGit: record('switchToGit'),
       ensureTag: record('ensureTag'),
-      editedFiles: record('editedFiles', [] as string[]),
-      extraFiles: record('extraFiles', [] as string[]),
+      installedBuild: record('installedBuild', 'refs/build/old'),
+      compareCode: record('compareCode', {
+        edited: [] as string[],
+        deleted: [] as string[],
+        extra: [] as string[]
+      }),
       blockingFiles: record('blockingFiles', [] as string[]),
       currentCommit: record('currentCommit', 'oldcommit'),
       checkOut: record('checkOut'),
@@ -98,6 +109,60 @@ describe('updateSite', () => {
   })
   afterEach(() => fs.rm(path, { recursive: true, force: true }))
 
+  describe('to a build of main', () => {
+    const next = 'refs/moodledocks/build/abc'
+    beforeEach(() => {
+      Object.assign(request, { from: '6.0dev (1)', to: '6.0dev (2)', commit: 'abc' })
+      Object.assign(request, { fromBranch: 'main', newVersion: true })
+    })
+
+    it('compares and checks out commits, because main has no tags', async () => {
+      expect(await updateSite(request, steps)).toEqual({ status: 'updated' })
+      expect(calls).toEqual(
+        expect.arrayContaining([
+          'installedBuild main',
+          'compareCode refs/build/old',
+          `ensureTag ${next}`,
+          `blockingFiles refs/build/old ${next}`,
+          'alignWithTag refs/build/old',
+          `checkOut ${next} false`
+        ])
+      )
+    })
+
+    it('starts from the release tag on a stable site', async () => {
+      Object.assign(request, { from: '5.3.2', fromBranch: undefined })
+      expect(await updateSite(request, steps)).toEqual({ status: 'updated' })
+      expect(calls).toContain('ensureTag v5.3.2')
+      expect(calls).toContain(`checkOut ${next} false`)
+    })
+
+    it('goes from main to a stable release', async () => {
+      Object.assign(request, { to: '6.0', commit: undefined })
+      expect(await updateSite(request, steps)).toEqual({ status: 'updated' })
+      expect(calls).toContain('blockingFiles refs/build/old v6.0.0')
+      expect(calls).toContain('checkOut v6.0.0 false')
+    })
+
+    it('restores the site when it fails, also after the app was closed', async () => {
+      failAt('upgrade')
+      failAt('restoreSnapshot')
+      await expect(updateSite(request, steps)).rejects.toThrow('could not be restored')
+      expect((await interruptedUpdate(path))?.ref).toBe(next)
+      calls.length = 0
+      await restoreInterrupted(request, steps)
+      expect(calls).toContain(`checkOut ${next} true`)
+      expect(calls).toContain('checkOut oldcommit true')
+      expect(await interruptedUpdate(path)).toBeUndefined()
+    })
+
+    it('leaves a site alone whose code is not in git', async () => {
+      steps.isGitSite = async () => false
+      expect(await updateSite(request, steps)).toMatchObject({ status: 'not-started' })
+      expect(calls).not.toContain('stop')
+    })
+  })
+
   it('updates in the agreed order, with cron waiting until the upgrade is finished', async () => {
     expect(await updateSite(request, steps)).toEqual({ status: 'updated' })
     expect(calls).toEqual([
@@ -105,8 +170,7 @@ describe('updateSite', () => {
       'clearGitLock',
       'isGitSite',
       'ensureTag v5.3.1',
-      'editedFiles v5.3.1',
-      'extraFiles v5.3.1',
+      'compareCode v5.3.1',
       'ensureTag v5.3.2',
       'blockingFiles v5.3.1 v5.3.2',
       'alignWithTag v5.3.1',
@@ -129,7 +193,7 @@ describe('updateSite', () => {
       'checkFolders',
       'clearGitLock',
       'switchToGit v5.3.1',
-      'editedFiles v5.3.1'
+      'compareCode v5.3.1'
     ])
   })
 
@@ -139,10 +203,14 @@ describe('updateSite', () => {
   })
 
   it('stops at edited core files while the site keeps running', async () => {
-    steps.editedFiles = async () => ['public/index.php']
+    steps.compareCode = async () => ({
+      edited: ['public/index.php'],
+      deleted: ['b.php'],
+      extra: []
+    })
     expect(await updateSite(request, steps)).toEqual({
       status: 'edited',
-      files: ['public/index.php']
+      files: ['b.php', 'public/index.php']
     })
     expect(calls).not.toContain('stop')
   })
@@ -237,6 +305,59 @@ describe('updateSite', () => {
       }
     )
 
+    it('replaces the add-ons when it finishes a restore that the user asked for', async () => {
+      await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+      const file = join(path, '.moodledocks', 'update.json')
+      await fs.writeFile(file, '{"from":"4.5.17","to":"","restoring":"newcommit"}')
+      await restoreInterrupted(request, steps)
+      expect(calls).toEqual([
+        'stop',
+        'stopOthers',
+        'stopHelpers',
+        'restoreSettings',
+        'clearGitLock',
+        'snapshotCommit',
+        'resetCode newcommit true',
+        'removeOwnCode',
+        'resetCode oldcommit false',
+        'restoreOwnCode',
+        'restoreSnapshot'
+      ])
+      expect(await interruptedUpdate(path)).toBeUndefined()
+    })
+
+    it.each([
+      ['skips the second reset when the site is still on that version', true, 1],
+      ['tries again when the first reset could not write the files', false, 2]
+    ])('%s', async (_case, isReset, times) => {
+      await writeUpdateFile(path, { from: '4.5.17', to: '', restoring: 'oldcommit' })
+      steps.resetCode = async (commit) => {
+        calls.push(`resetCode ${commit}`)
+        return isReset
+      }
+      await restoreInterrupted(request, steps)
+      expect(calls.filter((call) => call === 'resetCode oldcommit')).toHaveLength(times)
+      expect(calls).toContain('restoreOwnCode')
+    })
+
+    it('says that a restore failed, and keeps it on record for Retry', async () => {
+      await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
+      const file = join(path, '.moodledocks', 'update.json')
+      await fs.writeFile(file, '{"from":"4.5.17","to":"","restoring":"newcommit"}')
+      failAt('restoreOwnCode')
+      await expect(restoreInterrupted(request, steps)).rejects.toThrow(
+        'The site could not be restored. Its snapshot is safe'
+      )
+      expect(await interruptedUpdate(path)).toMatchObject({ restoring: 'newcommit' })
+    })
+
+    it('never replaces the add-ons after an update that failed', async () => {
+      failAt('upgrade')
+      await updateSite(request, steps)
+      expect(calls).not.toContain('removeOwnCode')
+      expect(calls).not.toContain('restoreOwnCode')
+    })
+
     it('moves the add-ons back after the app was closed in the middle', async () => {
       await fs.mkdir(join(path, '.moodledocks'), { recursive: true })
       const file = join(path, '.moodledocks', 'update.json')
@@ -270,13 +391,24 @@ describe('updateSite', () => {
     expect(calls).toEqual([])
   })
 
+  it('leaves no update file behind when it cannot be written', async () => {
+    // A folder in its place makes the rename fail, as a full disk makes the write fail.
+    await fs.mkdir(join(path, '.moodledocks', 'update.json', 'x'), { recursive: true })
+    await expect(writeUpdateFile(path, { from: '5.3.1', to: '5.3.2' })).rejects.toThrow()
+    expect(await fs.readdir(join(path, '.moodledocks'))).toEqual(['update.json'])
+  })
+
   it('takes an update file it cannot read for a problem, and not for a cut-off update', async () => {
     await fs.mkdir(join(path, '.moodledocks', 'update.json'), { recursive: true })
     await expect(interruptedUpdate(path)).rejects.toThrow('EISDIR')
   })
 
   it('stops at files in git that the update would remove', async () => {
-    steps.extraFiles = async () => ['mod/addon/version.php']
+    steps.compareCode = async () => ({
+      edited: [],
+      deleted: [],
+      extra: ['mod/addon/version.php']
+    })
     expect(await updateSite(request, steps)).toEqual({
       status: 'extra',
       files: ['mod/addon/version.php']
@@ -300,7 +432,7 @@ describe('updateSite', () => {
     await expect(updateSite(request, steps)).rejects.toThrow('startContainers broke')
   })
 
-  it.each(['switchToGit', 'ensureTag', 'editedFiles', 'currentCommit'] as const)(
+  it.each(['switchToGit', 'ensureTag', 'compareCode', 'currentCommit'] as const)(
     'leaves the site alone when %s fails',
     async (step) => {
       if (step === 'switchToGit') steps.isGitSite = async () => false

@@ -53,10 +53,21 @@ export function gitInContainerArgs(
 }
 
 /**
+ * For git on the site's own code. Hooks and fsmonitor are off, and file modes are ignored,
+ * because Docker reports them differently on each system.
+ */
+export const GIT_SAFETY = [
+  'safe.directory=*',
+  'core.hooksPath=/dev/null',
+  'core.fsmonitor=false',
+  'core.fileMode=false',
+  'advice.detachedHead=false'
+].flatMap((setting) => ['-c', setting])
+
+/**
  * The same, for a git command on the site's own code. It sees only what the site's container
  * sees, because the site's code can change .git/config, and some settings there (filters, for
- * example) run other commands. Hooks and fsmonitor are off, and file modes are ignored, because
- * Docker reports them differently on each system.
+ * example) run other commands.
  */
 export function siteGitArgs(gitArgs: string[], containerName: string): string[] {
   return [
@@ -74,19 +85,13 @@ export function siteGitArgs(gitArgs: string[], containerName: string): string[] 
     'moodle',
     '-C',
     '/var/www/html',
-    '-c',
-    'safe.directory=*',
-    '-c',
-    'core.hooksPath=/dev/null',
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'core.fileMode=false',
-    '-c',
-    'advice.detachedHead=false',
+    ...GIT_SAFETY,
     ...gitArgs
   ]
 }
+
+/** Where a site's repository keeps the builds of a branch, which have no tag. */
+export const BUILDS = 'refs/moodledocks/build/'
 
 export function cloneArgs(tag: string): string[] {
   return [
@@ -161,6 +166,21 @@ export async function resolveLatestTag(
   return tag
 }
 
+/** The newest commit of a branch of Moodle. */
+export async function resolveBranch(
+  projectPath: string,
+  branch: string,
+  run: GitRunner = runGitInContainer
+): Promise<string> {
+  let output = ''
+  await run(projectPath, ['ls-remote', MOODLE_REPO, `refs/heads/${branch}`], (chunk, stream) => {
+    if (stream === 'stdout') output += chunk
+  })
+  const commit = /^[0-9a-f]{40}(?=\t)/m.exec(output)?.[0]
+  if (!commit) throw new Error(`Moodle's ${branch} branch was not found on GitHub`)
+  return commit
+}
+
 const PROGRESS_LINE =
   /^([A-Za-z ]+):\s+(\d{1,3})%\s+\([^)]*\)(?:,\s*([^,]*?\|[^,]*?))?(?:,\s*done\.)?$/
 
@@ -207,13 +227,14 @@ export const runSiteGit: GitRunner = (projectPath, gitArgs, onOutput, signal) =>
   return runGit(projectPath, gitArgs[0], siteGitArgs(gitArgs, name), name, onOutput, signal)
 }
 
-function runGit(
+export function runGit(
   projectPath: string,
   command: string,
   dockerArgs: string[],
   name: string,
   onOutput: Parameters<GitRunner>[2],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  encoding: BufferEncoding = 'utf8'
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const options = { cwd: projectPath, windowsHide: true, env: process.env }
@@ -224,12 +245,14 @@ function runGit(
     let tail = ''
     const collect =
       (stream: 'stdout' | 'stderr') =>
-      (data: Buffer): void => {
-        const text = data.toString()
+      (text: string): void => {
         tail = (tail + text).slice(-2000)
         onOutput?.(text, stream)
       }
+    // Keeps a character whole when it is split between two chunks
+    proc.stdout.setEncoding(encoding)
     proc.stdout.on('data', collect('stdout'))
+    proc.stderr.setEncoding('utf8')
     proc.stderr.on('data', collect('stderr'))
     proc.on('error', reject)
     proc.on('close', (code) => {
@@ -256,16 +279,17 @@ export async function isCodePresent(projectPath: string): Promise<boolean> {
 }
 
 /**
- * Shallow-clones a Moodle tag into moodlecode/. The clone goes to moodlecode.partial/ first,
+ * Shallow-clones a Moodle tag or branch into moodlecode/. The clone goes to moodlecode.partial/ first,
  * so a failed clone never leaves a half-filled moodlecode/.
  */
 export async function cloneMoodle(
   projectPath: string,
-  tag: string,
+  ref: string,
   options: {
     run?: GitRunner
     onProgress?: (progress: GitProgress) => void
     onLog?: (line: string) => void
+    isBranch?: boolean
   } = {}
 ): Promise<void> {
   const run = options.run ?? runGitInContainer
@@ -289,7 +313,12 @@ export async function cloneMoodle(
   }
 
   try {
-    await run(projectPath, cloneArgs(tag), onOutput)
+    await run(projectPath, cloneArgs(ref), onOutput)
+    if (options.isBranch) {
+      // A branch moves on, so this remembers which build the site has.
+      const code = ['-C', '/project/moodlecode.partial']
+      await run(projectPath, [...code, 'update-ref', `${BUILDS}installed`, 'HEAD'])
+    }
   } catch (err) {
     await fs.rm(partial, { recursive: true, force: true })
     throw err
@@ -306,5 +335,5 @@ export async function cloneMoodle(
     }
   }
   await fs.rename(partial, target)
-  log.info(`Cloned Moodle ${tag} into ${target}`)
+  log.info(`Cloned Moodle ${ref} into ${target}`)
 }

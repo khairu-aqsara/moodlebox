@@ -56,6 +56,20 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('ProjectCard version', () => {
+  it('marks a site on main as a development version', async () => {
+    getInstalledRelease.mockResolvedValue({ release: '6.0dev', buildDate: '2026-12-15' })
+    await show({ moodleVersion: 'main' })
+    expect(screen.getByText('Dev')).toBeTruthy()
+    expect(screen.getByText('6.0dev · built 15 Dec 2026')).toBeTruthy()
+  })
+
+  it('leaves the mark out for a stable site', async () => {
+    await show()
+    expect(screen.queryByText('Dev')).toBeNull()
+  })
+})
+
 describe('ProjectCard buttons', () => {
   it.each<[Project['status'], string[]]>([
     [
@@ -67,10 +81,14 @@ describe('ProjectCard buttons', () => {
         'Open Folder',
         'Stop project demo',
         'Check for updates',
+        'Snapshot',
         'Delete Project'
       ]
     ],
-    ['stopped', ['Open Folder', 'Start project demo', 'Check for updates', 'Delete Project']],
+    [
+      'stopped',
+      ['Open Folder', 'Start project demo', 'Check for updates', 'Snapshot', 'Delete Project']
+    ],
     [
       'error',
       [
@@ -79,6 +97,7 @@ describe('ProjectCard buttons', () => {
         'Stop Project',
         'Retry',
         'Check for updates (off)',
+        'Snapshot',
         'Delete Project'
       ]
     ],
@@ -89,12 +108,19 @@ describe('ProjectCard buttons', () => {
         'Open Folder',
         'Stopping… (off)',
         'Check for updates (off)',
+        'Snapshot (off)',
         'Delete Project (off)'
       ]
     ],
     [
       'deleting',
-      ['Open Folder (off)', 'Deleting… (off)', 'Check for updates (off)', 'Delete Project (off)']
+      [
+        'Open Folder (off)',
+        'Deleting… (off)',
+        'Check for updates (off)',
+        'Snapshot (off)',
+        'Delete Project (off)'
+      ]
     ]
   ])('shows the right buttons in order when %s', async (status, expected) => {
     await show({ status })
@@ -110,6 +136,7 @@ describe('ProjectCard buttons', () => {
         'Open Folder',
         'Processing… (off)',
         'Check for updates (off)',
+        'Snapshot (off)',
         'Delete Project'
       ])
     }
@@ -122,6 +149,7 @@ describe('ProjectCard buttons', () => {
       'Open Folder',
       'Updating… (off)',
       'Check for updates (off)',
+      'Snapshot (off)',
       'Delete Project (off)'
     ])
   })

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { z } from 'zod'
-import { versionManager } from '../lib/version-manager'
+import { MAIN_NOTE, versionManager } from '../lib/version-manager'
 import { useProjectStore } from '../store/project-store'
 import { useSettingsStore } from '../store/settings-store'
 import {
@@ -120,7 +120,8 @@ export function NewProjectModal({ onClose }: NewProjectModalProps): React.JSX.El
   const existingProjects = useProjectStore((state) => state.projects)
   const usedPorts = new Set(existingProjects.flatMap((p) => [p.port, p.phpMyAdminPort]))
 
-  const versions = versionManager.getSelectableVersions()
+  const showDevelopmentVersions = useSettingsStore((state) => state.showDevelopmentVersions)
+  const versions = versionManager.getSelectableVersions(showDevelopmentVersions)
   const selectedVersionData = selectedVersion
     ? versionManager.getVersionByNumber(selectedVersion)
     : null
@@ -279,7 +280,9 @@ export function NewProjectModal({ onClose }: NewProjectModalProps): React.JSX.El
               </p>
             )}
             <p className="text-xs text-muted-foreground">
-              Always installs the latest patch release, fetched from GitHub on first start.
+              {selectedVersionData?.type === 'development'
+                ? `${MAIN_NOTE} The first start installs the newest build.`
+                : 'Always installs the latest patch release, fetched from GitHub on first start.'}
             </p>
           </div>
 

@@ -12,6 +12,9 @@ export const DOCKER = {
   COMPOSE_COMMAND_TIMEOUT_MS: 300000 // Stop a compose command after 5 minutes with no output
 }
 
+/** Moodle's development branch, which is also a version in versions.json */
+export const MAIN_VERSION = 'main'
+
 // File in moodledata that the app writes once Moodle is installed and set up.
 // The cron container waits for it, so cron.php does not run during the installation.
 export const CRON_READY_MARKER = '.moodledocks-ready'
